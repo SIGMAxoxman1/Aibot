@@ -80,6 +80,7 @@ function save() {
     try {
       const toSave = JSON.parse(JSON.stringify(config));
       delete toSave.api.token; // لا نحفظ التوكن في الملف
+      delete toSave.password; // ولا كلمة المرور (الملف قد يُرفع كـ artifact)
       fs.writeFileSync(CONFIG_FILE, JSON.stringify(toSave, null, 2));
     } catch (e) {
       console.error('failed to save config', e.message);

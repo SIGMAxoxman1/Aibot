@@ -5,6 +5,7 @@
  * يتم تنزيله تلقائياً عند أول تشغيل (scripts/setup-ai.sh أو تلقائياً من البوت).
  * إن لم يكن Ollama متاحاً يعمل البوت بالكامل بمحرك القواعد + قاعدة المعرفة.
  */
+const { spawn, spawnSync } = require('child_process');
 const { config } = require('./config');
 const log = require('./logger');
 
@@ -17,7 +18,42 @@ const state = {
   lastError: null,
   calls: 0,
   avgMs: 0,
+  failures: 0, // عدد فشل الفحص المتتالي
+  lastOk: 0,
+  warmed: false,
+  starting: false,
 };
+
+let serveProc = null;
+
+/** يشغّل `ollama serve` تلقائياً إن كان مثبتاً وغير شغّال (يعمل فقط عندما يكون العنوان محلياً). */
+function tryStartServer() {
+  if (state.starting || serveProc) return;
+  if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(config.llm.host)) return;
+  const which = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['ollama'], { encoding: 'utf8' });
+  if (which.status !== 0) {
+    state.lastError = 'ollama غير مثبّت: شغّل  bash scripts/setup-ai.sh';
+    return;
+  }
+  state.starting = true;
+  log.info('🚀 Ollama غير شغّال — جاري تشغيله تلقائياً...');
+  try {
+    serveProc = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', env: process.env });
+    serveProc.on('exit', () => {
+      serveProc = null;
+    });
+    serveProc.on('error', (e) => {
+      log.warn(`تعذر تشغيل ollama: ${e.message}`);
+      serveProc = null;
+    });
+    serveProc.unref();
+  } catch (e) {
+    log.warn(`تعذر تشغيل ollama: ${e.message}`);
+  }
+  setTimeout(() => {
+    state.starting = false;
+  }, 15000).unref?.();
+}
 
 function base() {
   return config.llm.host.replace(/\/$/, '');
@@ -46,21 +82,45 @@ async function refresh() {
     return state;
   }
   try {
-    const res = await http('/api/tags', null, 4000);
+    // مهلة أطول: على المعالج (CPU) قد يتأخر Ollama في الرد أثناء توليد نص
+    const res = await http('/api/tags', null, 15000);
     const j = await res.json();
+    if (!state.available) log.info('🧠 Ollama متصل ✅');
     state.available = true;
+    state.failures = 0;
+    state.lastOk = Date.now();
     state.models = (j.models || []).map((m) => m.name);
     const want = config.llm.model;
     state.installed = state.models.some((m) => m === want || m.split(':')[0] === want || m === `${want}:latest`);
     state.lastError = null;
     if (!state.installed && config.llm.autoPull && !state.pulling) pull(want).catch(() => {});
+    if (state.installed && !state.warmed) warm();
   } catch (e) {
-    if (state.available) log.warn(`LLM (Ollama) غير متاح الآن: ${e.message}`);
-    state.available = false;
+    state.failures++;
     state.lastError = e.message;
+    // لا نعلن «غير متاح» من أول فشل (قد يكون بطئاً مؤقتاً): ننتظر فشلين متتاليين أو 60ث بلا نجاح
+    if (state.failures >= 2 || Date.now() - state.lastOk > 60000) {
+      if (state.available) log.warn(`LLM (Ollama) غير متاح الآن: ${e.message}`);
+      state.available = false;
+      state.warmed = false;
+      tryStartServer();
+    }
   }
   state.lastCheck = Date.now();
   return state;
+}
+
+/** تحميل النموذج في الذاكرة مسبقاً كي لا يتأخر أول رد. */
+async function warm() {
+  if (state.warmed) return;
+  state.warmed = true;
+  try {
+    await http('/api/generate', { model: config.llm.model, prompt: 'hi', stream: false, keep_alive: '30m', options: { num_predict: 1 } }, 5 * 60000);
+    log.info(`🔥 النموذج ${config.llm.model} جاهز في الذاكرة`);
+  } catch (e) {
+    state.warmed = false;
+    log.warn(`فشل تسخين النموذج: ${e.message}`);
+  }
 }
 
 async function pull(model) {
@@ -205,7 +265,7 @@ let timer = null;
 function startMonitor() {
   refresh();
   clearInterval(timer);
-  timer = setInterval(refresh, 30000);
+  timer = setInterval(refresh, 20000);
   timer.unref?.();
 }
 

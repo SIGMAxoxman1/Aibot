@@ -3,9 +3,12 @@
  * Brain: العقل المنسّق. يدير الاتصال بالسيرفر، فهم الأوامر (قواعد + LLM محلي)،
  * طابور المهام، التعافي الذاتي من الأخطاء، الطيار الآلي، والتقارير.
  */
+const path = require('path');
 const mineflayer = require('mineflayer');
+const mcProtocol = require('minecraft-protocol');
+const minecraftData = require('minecraft-data');
 const { pathfinder, Movements } = require('mineflayer-pathfinder');
-const { config, update: updateConfig } = require('./config');
+const { config, update: updateConfig, DATA_DIR } = require('./config');
 const log = require('./logger');
 const mem = require('./memory');
 const llm = require('./llm');
@@ -47,6 +50,10 @@ class Brain {
     this.manualDisconnect = false;
     this.reconnectTimer = null;
     this.reconnectAttempts = 0;
+    this.serverInfo = null; // نتيجة ping للسيرفر
+    this.msa = null; // كود تسجيل الدخول بحساب Microsoft
+    this.lastKick = null;
+    this.retryMode = 'normal'; // normal | waking | auth
     this.chatQueue = [];
     this.chatBusy = false;
     this.seenChat = new Map();
@@ -65,6 +72,57 @@ class Brain {
   }
 
   // =================================================================== اتصال
+  /** تفكيك MOTD (نص أو كائن JSON) إلى نص عادي. */
+  static flattenMotd(d) {
+    if (!d) return '';
+    if (typeof d === 'string') return d.replace(/§./g, '');
+    let out = d.text || '';
+    for (const e of d.extra || []) out += Brain.flattenMotd(e);
+    return out.replace(/§./g, '');
+  }
+
+  /** أحدث إصدار (release) تدعمه مكتبة البيانات الحالية. */
+  static latestSupported() {
+    const list = (minecraftData.supportedVersions?.pc || []).filter((v) => /^\d+\.\d+(\.\d+)?$/.test(v));
+    return list[list.length - 1];
+  }
+
+  /**
+   * يحدد إصدار اللعبة: الإصدار اليدوي إن وُجد، وإلا يسأل السيرفر (ping) ويطابق الإصدار/البروتوكول
+   * مع ما تدعمه المكتبة، وإن لم يدعمه يستخدم أقرب إصدار مدعوم (السيرفرات الحديثة غالباً تقبله عبر ViaVersion).
+   */
+  async resolveVersion() {
+    if (config.version) return String(config.version);
+    let info = null;
+    try {
+      info = await Promise.race([
+        mcProtocol.ping({ host: config.host, port: config.port }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('ping timeout')), 10000)),
+      ]);
+    } catch (e) {
+      log.warn(`تعذر فحص السيرفر (ping): ${e.message} — سأحاول بالاكتشاف التلقائي`);
+      return undefined;
+    }
+    const motd = Brain.flattenMotd(info.description).replace(/\s+/g, ' ').trim();
+    const name = info.version?.name || '';
+    const protocol = info.version?.protocol;
+    this.serverInfo = { motd, versionName: name, protocol, players: info.players?.online, max: info.players?.max, at: Date.now() };
+    log.info(`📡 السيرفر: "${motd}" • الإصدار ${name} (بروتوكول ${protocol}) • لاعبون ${info.players?.online}/${info.players?.max}`);
+    if (/sleep|wake|hibernat|نائم/i.test(motd)) log.info('😴 السيرفر نائم — دخول البوت سيوقظه، قد يستغرق دقيقة أو أكثر (سأعيد المحاولة تلقائياً).');
+    const supported = minecraftData.supportedVersions?.pc || [];
+    const m = name.match(/(\d+\.\d+(?:\.\d+)?)/);
+    if (m && supported.includes(m[1])) return m[1];
+    if (protocol !== undefined) {
+      for (let i = supported.length - 1; i >= 0; i--) {
+        const d = minecraftData(supported[i]);
+        if (d?.version?.version === protocol && d.version.releaseType !== 'snapshot') return supported[i];
+      }
+    }
+    const fb = Brain.latestSupported();
+    log.warn(`⚠️ الإصدار ${name} غير مدعوم مباشرة — سأجرب ${fb} (يعمل إن كان السيرفر يدعم ViaVersion)`);
+    return fb;
+  }
+
   async connect(overrides = {}) {
     if (Object.keys(overrides).length) updateConfig(overrides);
     if (this.connecting) return false;
@@ -73,18 +131,42 @@ class Brain {
     if (this.bot) await this.disconnect(true);
     this.connecting = true;
     this.status = 'connecting';
+    this.retryMode = 'normal';
     log.info(`🔌 الاتصال بـ ${config.host}:${config.port} باسم ${config.username} (${config.auth})`);
     try {
-      const bot = mineflayer.createBot({
-        host: config.host,
-        port: config.port,
-        username: config.username,
-        version: config.version || undefined,
-        auth: config.auth,
-        password: config.password || undefined,
-        hideErrors: true,
-        checkTimeoutInterval: 90000,
-      });
+      const version = await this.resolveVersion();
+      if (this.manualDisconnect) {
+        this.connecting = false;
+        return false;
+      }
+      const make = (ver) =>
+        mineflayer.createBot({
+          host: config.host,
+          port: config.port,
+          username: config.username,
+          version: ver || undefined,
+          auth: config.auth,
+          password: config.password || undefined,
+          profilesFolder: path.join(DATA_DIR, 'auth'),
+          onMsaCode: (d) => {
+            this.msa = { url: d.verification_uri, code: d.user_code, expiresAt: Date.now() + (d.expires_in || 900) * 1000 };
+            log.warn(`🔐 تسجيل دخول Microsoft: افتح ${d.verification_uri} وأدخل الكود: ${d.user_code}`);
+          },
+          hideErrors: true,
+          checkTimeoutInterval: 90000,
+        });
+      let bot;
+      try {
+        bot = make(version);
+      } catch (e) {
+        const fb = Brain.latestSupported();
+        if (/unsupported protocol version/i.test(e.message) && fb && fb !== version) {
+          log.warn(`⚠️ ${e.message} — إعادة المحاولة بالإصدار ${fb}`);
+          bot = make(fb);
+        } else {
+          throw e;
+        }
+      }
       bot.loadPlugin(pathfinder);
       this.bot = bot;
       this.wire(bot);
@@ -126,7 +208,9 @@ class Brain {
   scheduleReconnect() {
     if (!config.autoReconnect || this.manualDisconnect) return;
     clearTimeout(this.reconnectTimer);
-    const delay = Math.min(60000, 3000 * 2 ** Math.min(this.reconnectAttempts, 5));
+    let delay = Math.min(60000, 3000 * 2 ** Math.min(this.reconnectAttempts, 5));
+    if (this.retryMode === 'waking') delay = 10000; // السيرفر يستيقظ: محاولة كل 10 ثوانٍ
+    if (this.retryMode === 'auth') delay = 60000; // مشكلة مصادقة: لا فائدة من الإلحاح
     this.reconnectAttempts++;
     log.info(`↻ إعادة المحاولة بعد ${Math.round(delay / 1000)}ث (محاولة ${this.reconnectAttempts})`);
     this.reconnectTimer = setTimeout(() => this.connect().catch(() => {}), delay);
@@ -139,6 +223,9 @@ class Brain {
       this.connected = true;
       this.status = 'online';
       this.reconnectAttempts = 0;
+      this.msa = null;
+      this.lastKick = null;
+      this.retryMode = 'normal';
       mem.inc('sessions');
       updateConfig({ autoConnect: true });
       if (bot.version) this.kb.setVersion(bot.version);
@@ -166,7 +253,16 @@ class Brain {
       } catch {
         /* نص عادي */
       }
-      log.warn(`🚫 تم طردي: ${String(text).slice(0, 200)}`);
+      text = String(text);
+      this.lastKick = text.slice(0, 200);
+      if (/start command|server start|please wait|starting|waking|wake it|loading/i.test(text)) {
+        this.retryMode = 'waking';
+        log.info(`⏳ السيرفر يستيقظ: ${text.slice(0, 120)} — سأعيد المحاولة كل 10 ثوانٍ`);
+      } else if (/unverified_username|not authenticated|online.?mode|verify username|invalid session|authentication|premium/i.test(text)) {
+        this.retryMode = 'auth';
+        log.error('🔑 السيرفر يرفض الاسم لأنه يتطلب حساب ماين كرافت أصلي (online-mode). الحلول: (1) اجعل server.properties: online-mode=false في السيرفر، أو (2) اختر auth=microsoft من اللوحة وسجّل الدخول بالكود الذي سيظهر.');
+      }
+      log.warn(`🚫 تم طردي: ${text.slice(0, 200)}`);
       mem.addLesson('connection', `طُردت: ${String(text).slice(0, 100)}`);
       if (/ban/i.test(String(text))) this.manualDisconnect = true;
     });
@@ -809,6 +905,10 @@ class Brain {
       status: this.status,
       connected: !!online,
       server: { host: config.host, port: config.port, username: config.username, version: bot?.version || config.version || 'auto', auth: config.auth },
+      serverInfo: this.serverInfo,
+      msa: this.msa && this.msa.expiresAt > Date.now() ? this.msa : null,
+      lastKick: this.lastKick,
+      retryMode: this.retryMode,
       vitals: online ? { health: bot.health, food: bot.food, saturation: bot.foodSaturation, xp: bot.experience?.level, oxygen: bot.oxygenLevel } : null,
       position: p ? { x: +p.x.toFixed(1), y: +p.y.toFixed(1), z: +p.z.toFixed(1) } : null,
       dimension: bot?.game?.dimension,
@@ -823,7 +923,7 @@ class Brain {
       inventory: Object.entries(inv).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       equipment: equip,
       players: online ? Object.keys(bot.players).filter((n) => n !== bot.username) : [],
-      llm: { enabled: config.llm.enabled, available: llm.state.available, installed: llm.state.installed, model: config.llm.model, pulling: llm.state.pulling, avgMs: Math.round(llm.state.avgMs), calls: llm.state.calls },
+      llm: { enabled: config.llm.enabled, available: llm.state.available, installed: llm.state.installed, model: config.llm.model, pulling: llm.state.pulling, avgMs: Math.round(llm.state.avgMs), calls: llm.state.calls, error: llm.state.lastError, warmed: llm.state.warmed },
       metrics: this.monitor.metrics(),
       locations: mem.data.locations,
       lessons: mem.recentLessons(8),

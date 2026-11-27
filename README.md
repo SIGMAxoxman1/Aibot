@@ -26,9 +26,18 @@
 
 > نموذج أقوى: `export OLLAMA_MODEL=qwen2.5:7b` ثم `npm run setup:ai`. ملاحظة: النموذج **اختياري** — بدونه يعمل البوت بالكامل بمحرك القواعد وقاعدة المعرفة.
 
-## التشغيل على GitHub Actions (24/7 تقريباً)
+## التشغيل على GitHub Actions (24/7 تقريباً) + رابط مباشر
 
-Actions ← **Run bot** ← Run workflow ← أدخل `host/port/username`. يعمل حتى ~6 ساعات، ويحفظ الذاكرة بين التشغيلات (cache) ويرفعها كـ artifact.
+Actions ← **Run bot** ← Run workflow ← أدخل `host/port/username` (واختر `auth`).
+
+- يعمل حتى ~6 ساعات، ويحفظ الذاكرة بين التشغيلات (cache).
+- يشغّل **Ollama + النموذج** و**لوحة التحكم** ويفتح **رابطاً عاماً مباشراً** (Cloudflare Tunnel) للتواصل مع البوت.
+  ستجد الرابط (`https://xxxx.trycloudflare.com`) في **Summary** أعلى صفحة التشغيل، وفي سجل خطوتَي `Public link (Tunnel)` و`Run bot`.
+- الرابط عام: ضع `dashboard_password` عند التشغيل لحمايته.
+- **الإصدارات الحديثة (26.x)**: المشروع يستخدم حزم mineflayer المعدّلة لدعم 26.2 (`overrides` في package.json)،
+  ويكتشف إصدار السيرفر تلقائياً بالـ ping.
+- **السيرفرات النائمة** (FreeGameHost وغيرها: "Join to wake it up"): البوت يوقظها بالدخول ويعيد المحاولة كل 10 ثوانٍ.
+- **online-mode**: إن ظهر `unverified_username` فالسيرفر يتطلب حساباً أصلياً → فعّل `online-mode=false` في السيرفر، أو اختر `auth=microsoft` وسجّل بالكود الظاهر في اللوحة.
 
 ## التشغيل المحلي / VPS
 
