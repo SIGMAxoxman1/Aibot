@@ -1,0 +1,13 @@
+{
+  "name": "Minecraft AI Bot",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:1-22-bookworm",
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "forwardPorts": [3000, 3001],
+  "portsAttributes": {
+    "3000": { "label": "لوحة التحكم", "onAutoForward": "openBrowser" },
+    "3001": { "label": "Bot API", "onAutoForward": "silent" }
+  },
+  "postCreateCommand": "npm install && bash scripts/setup-ai.sh",
+  "postStartCommand": "bash scripts/setup-ai.sh",
+  "customizations": { "vscode": { "extensions": ["dbaeumer.vscode-eslint", "bradlc.vscode-tailwindcss"] } }
+}
