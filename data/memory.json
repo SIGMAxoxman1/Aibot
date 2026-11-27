@@ -1,0 +1,22 @@
+{
+  "locations": {},
+  "strategies": {},
+  "lessons": [],
+  "deaths": [],
+  "dangerZones": [],
+  "facts": {},
+  "players": {},
+  "learnedSkills": {},
+  "stats": {
+    "tasksDone": 0,
+    "tasksFailed": 0,
+    "deaths": 0,
+    "blocksMined": 0,
+    "mobsKilled": 0,
+    "itemsCrafted": 0,
+    "sessions": 0,
+    "playtimeMs": 0
+  },
+  "explored": {},
+  "blacklist": []
+}
