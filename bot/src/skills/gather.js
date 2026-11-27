@@ -7,29 +7,43 @@ const gear = require('./gear');
 
 const lazy = (m) => require(m);
 
+// ملاحظة: لا نستخدم entity.objectType أبداً — هو getter مهجور يطبع console.trace مع كل استدعاء
+// (وكان يغرق السجل ويستهلك المعالج/الذاكرة). نكتفي بـ name/displayName/entityType.
 function isItemEntity(e) {
-  return e && (e.name === 'item' || e.displayName === 'Item' || e.objectType === 'Item');
+  if (!e) return false;
+  return e.name === 'item' || e.name === 'item_entity' || e.displayName === 'Item' || e.displayName === 'Dropped Item';
 }
 
-/** يلتقط الأغراض الساقطة القريبة */
+/** يلتقط الأغراض الساقطة القريبة (مع تذكّر ما عجز عن الوصول إليه كي لا يدور في حلقة) */
+const unreachableItems = new Map(); // entity id -> until
 async function pickupDrops(ctx, center = null, radius = 7, maxItems = 8) {
   const bot = ctx.bot;
   const c = center || bot.entity.position;
   let picked = 0;
+  const now0 = Date.now();
+  for (const [id, until] of unreachableItems) if (until < now0) unreachableItems.delete(id);
+  const tried = new Set();
   for (let i = 0; i < maxItems; i++) {
     await ctx.check();
-    const e = ctx.nearestEntity((x) => isItemEntity(x) && x.position.distanceTo(c) <= radius && ctx.dist(x.position) <= radius + 3, radius + 3);
+    const e = ctx.nearestEntity(
+      (x) => isItemEntity(x) && !tried.has(x.id) && !unreachableItems.has(x.id) && x.position.distanceTo(c) <= radius && ctx.dist(x.position) <= radius + 3,
+      radius + 3,
+    );
     if (!e) break;
+    tried.add(e.id);
     const p = e.position;
-    // لا نلتقط من الحمم/الماء العميق
+    // لا نلتقط من الحمم
     const under = bot.blockAt(p.offset(0, -0.5, 0));
     if (under && ctx.isLava(under)) {
-      break;
+      unreachableItems.set(e.id, Date.now() + 120000);
+      continue;
     }
     try {
-      await ctx.goto(new goals.GoalNear(p.x, p.y, p.z, 0.8), { timeout: 8000, tolerateNoPath: true });
+      const ok = await ctx.goto(new goals.GoalNear(p.x, p.y, p.z, 0.8), { timeout: 8000, tolerateNoPath: true });
+      if (ok === false) unreachableItems.set(e.id, Date.now() + 60000);
     } catch (err) {
       if (err instanceof AbortError) throw err;
+      unreachableItems.set(e.id, Date.now() + 60000);
     }
     await sleepMs(250);
     picked++;

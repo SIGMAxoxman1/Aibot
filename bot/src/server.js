@@ -4,6 +4,8 @@
  * إن ضبطت BOT_API_TOKEN يلزم إرساله في Authorization: Bearer <token> أو x-token.
  */
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const { config, update: updateConfig, publicView } = require('./config');
 const log = require('./logger');
 const llm = require('./llm');
@@ -47,7 +49,17 @@ function startServer(brain) {
     };
     if (req.method === 'OPTIONS') return send(204, {});
     const p = url.pathname.replace(/\/+$/, '') || '/';
-    if (p === '/api/health' || p === '/') return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
+    if (p === '/api/health') return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
+    // صفحة لوحة التحكم المدمجة (ثابتة، لا تحوي أسراراً؛ الرمز يُرسل من المتصفح مع كل طلب API)
+    if (p === '/' || p === '/index.html') {
+      try {
+        const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(html);
+      } catch {
+        return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
+      }
+    }
 
     if (config.api.token) {
       const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-token'] || url.searchParams.get('token');

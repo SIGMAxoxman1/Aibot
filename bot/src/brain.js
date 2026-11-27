@@ -20,6 +20,8 @@ const { Ctx, AbortError, SkillError, sleepMs } = require('./ctx');
 const { Survival } = require('./survival');
 const { Monitor } = require('./monitor');
 const { Autopilot } = require('./autopilot');
+const { Mobility } = require('./mobility');
+const { DeathTracker } = require('./deaths');
 const gather = require('./skills/gather');
 const gear = require('./skills/gear');
 
@@ -64,6 +66,10 @@ class Brain {
     this.autopilot = new Autopilot(this);
     this.autonomous = !!config.autonomous;
     this.deathCause = null;
+    this.lastDeath = null;
+    this.mobility = new Mobility(this);
+    this.deaths = new DeathTracker(this);
+    this.chatHistory = new Map(); // اسم اللاعب -> آخر رسائل المحادثة
     this.monitor.start();
     this.idleTimer = setInterval(() => this.onIdleTick(), 4000);
     this.idleTimer.unref?.();
@@ -154,6 +160,7 @@ class Brain {
           },
           hideErrors: true,
           checkTimeoutInterval: 90000,
+          viewDistance: config.viewDistance || 6, // عدد أقل من الشانكات = ذاكرة أقل بكثير (كانت 12 افتراضياً)
         });
       let bot;
       try {
@@ -186,6 +193,8 @@ class Brain {
     clearTimeout(this.reconnectTimer);
     this.cancelAll('disconnect');
     this.survival.detach();
+    this.mobility.detach();
+    this.deaths.detach();
     const bot = this.bot;
     this.bot = null;
     this.connected = false;
@@ -232,6 +241,8 @@ class Brain {
       log.info(`🎮 دخلت اللعبة (إصدار ${bot.version}) في ${bot.entity.position}`);
       this.setupMovements(bot);
       this.survival.attach(bot);
+      this.mobility.attach(bot);
+      this.deaths.attach(bot);
       if (!mem.getLocation('home') && !mem.getLocation('spawn')) mem.setLocation('spawn', bot.entity.position, bot.game.dimension);
       this.say(config.language === 'ar' ? '👋 وصلت! اكتب "!مساعدة" لمعرفة ما أستطيع فعله.' : '👋 I am here! Type "!help".');
     });
@@ -275,6 +286,8 @@ class Brain {
       this.status = 'offline';
       this.cancelAll('disconnected');
       this.survival.detach();
+      this.mobility.detach();
+      this.deaths.detach();
       this.bot = null;
       this.scheduleReconnect();
     });
@@ -291,7 +304,9 @@ class Brain {
     mv.allow1by1towers = true;
     mv.allowParkour = true;
     mv.allowSprinting = true;
-    mv.maxDropDown = config.safety.maxFallDistance;
+    mv.canOpenDoors = true;
+    mv.allowFreeMotion = false;
+    mv.maxDropDown = Math.max(3, config.safety.maxFallDistance);
     const ids = (names) => names.map((n) => mc.blocksByName[n]?.id).filter((x) => x !== undefined);
     for (const id of ids(['fire', 'soul_fire', 'cactus', 'magma_block', 'sweet_berry_bush', 'campfire', 'soul_campfire', 'wither_rose', 'powder_snow', 'lava', 'cobweb', 'web'])) mv.blocksToAvoid.add(id);
     for (const id of ids(PROTECTED_BLOCKS)) mv.blocksCantBreak.add(id);
@@ -303,15 +318,32 @@ class Brain {
 
   onDeath() {
     const bot = this.bot;
-    const pos = bot?.entity?.position;
-    let cause = this.survival.threats?.[0]?.name ? `قتلني ${this.survival.threats[0].name}` : this.survival.mode === 'hazard' ? `خطر بيئي: ${this.survival.reason}` : 'سبب غير معروف (ربما سقوط/جوع)';
-    if (!this.survival.threats?.length && bot && bot.entity && bot.entity.velocity.y < -0.8) cause = 'سقوط من ارتفاع عالٍ';
-    log.warn(`💀 مت! ${cause}`);
-    mem.addDeath(cause, pos, bot?.game?.dimension);
-    mem.addLesson('death', `مت بسبب: ${cause}. أتجنب هذه المنطقة وأجهز عتاداً أفضل قبل العودة.`);
+    const pos = bot?.entity?.position?.clone?.();
+    const dim = bot?.game?.dimension;
+    log.warn('💀 مت! أحلل السبب...');
     this.cancelAll('died');
     this.autopilot.failures.set('night', { n: 1, until: Date.now() + 60000 });
-    this.say(config.language === 'ar' ? `💀 مت (${cause}). سأتعلم من ذلك.` : `💀 I died (${cause}). I will learn from it.`);
+    // نمهل نصف ثانية كي تصل رسالة الموت من السيرفر ثم نحدد القاتل بدقة
+    setTimeout(() => {
+      let info;
+      try {
+        info = this.deaths.explain();
+      } catch (e) {
+        info = { cause: 'سبب غير معروف', killer: null, kind: 'unknown', source: 'error' };
+        log.debug(`death explain: ${e.message}`);
+      }
+      this.lastDeath = { ...info, pos: pos ? { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) } : null, dim };
+      const cause = info.cause + (info.killer && !info.cause.includes(info.killerAr || info.killer) ? ` (${info.killerAr || info.killer})` : '');
+      log.warn(`💀 سبب الموت: ${cause} [مصدر: ${info.source}]${info.raw ? ` — "${info.raw}"` : ''}`);
+      mem.addDeath(cause, pos, dim);
+      if (info.killer) {
+        const killers = (mem.data.facts.killers ||= {});
+        killers[info.killer] = (killers[info.killer] || 0) + 1;
+      }
+      const tip = info.kind === 'fall' ? 'أنتبه للمرتفعات وأحمل دلو ماء' : info.kind === 'lava' ? 'أبتعد عن الحمم وأحفر بحذر' : info.kind === 'drown' ? 'أسبح للأعلى وأتجنب الماء العميق' : info.killer ? `أجهز سلاحاً ودرعاً قبل مواجهة ${info.killerAr || info.killer}` : 'أجهز عتاداً أفضل قبل العودة';
+      mem.addLesson('death', `مت بسبب: ${cause}. ${tip}.`);
+      this.say(config.language === 'ar' ? `💀 مت — ${cause}. ${tip}.` : `💀 I died — ${info.killer || info.kind}. I will learn from it.`);
+    }, 600);
   }
 
   // =================================================================== كلام
@@ -365,7 +397,8 @@ class Brain {
     log.chat(`${type === 'whisper' ? '(همس) ' : ''}${user}: ${message}`);
 
     let text = String(message).trim();
-    let addressed = type === 'whisper' || config.respondToAllChat;
+    // «الرد على الجميع»: إن وُجد مالكون فنرد تلقائياً على المالكين فقط (كي لا نزعج بقية اللاعبين)
+    let addressed = type === 'whisper' || (config.respondToAllChat && (!config.owners.length || this.isOwner(user)));
     const lower = text.toLowerCase();
     const myName = this.bot.username.toLowerCase();
     for (const p of [myName, ...config.chatPrefixes.map((x) => x.toLowerCase())]) {
@@ -406,7 +439,7 @@ class Brain {
     const inv = Object.entries(new Ctx(this).inv()).slice(0, 15).map(([k, v]) => `${k}x${v}`).join(',');
     const locs = Object.keys(mem.data.locations).slice(0, 8).join(',');
     const lessons = mem.recentLessons(3).map((l) => l.text).join(' | ');
-    return `pos=${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)} dim=${bot.game?.dimension} hp=${Math.round(bot.health)} food=${bot.food} time=${bot.time?.timeOfDay} inv=[${inv}] places=[${locs}] lessons=[${lessons}] task=${this.current?.label || 'none'}`;
+    return `pos=${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)} dim=${bot.game?.dimension} hp=${Math.round(bot.health)} food=${bot.food} time=${bot.time?.timeOfDay} inv=[${inv}] places=[${locs}] lessons=[${lessons}] task=${this.current?.label || 'none'} lastDeath=${this.lastDeath ? this.lastDeath.cause : 'none'}`;
   }
 
   /** نقطة الدخول الموحدة لأي نص (شات/API/موقع) */
@@ -414,6 +447,10 @@ class Brain {
     const lang = AR.test(text) ? 'ar' : /[a-z]/i.test(text) ? 'en' : config.language;
     const L = (ar, en) => (lang === 'ar' ? ar : en);
     origin.lang = lang;
+    if (this.isDeathQuestion(text)) {
+      this.reply(origin, this.describeLastDeath(L));
+      return origin.replies || [];
+    }
     let parsed = nlu.parse(text, { kb: this.kb, locations: mem.data.locations });
     log.event(`🧭 فهمت: ${parsed ? parsed.intent : 'غير مفهوم'} ${parsed?.args ? JSON.stringify(parsed.args) : ''}`);
 
@@ -424,24 +461,79 @@ class Brain {
     return origin.replies || [];
   }
 
+  // =================================================================== أسئلة الموت
+  isDeathQuestion(text) {
+    const t = String(text).toLowerCase();
+    return /((مين|من|منو|مَن|who).{0,20}(قتلك|موتك|قتلك|killed you|got you|killed u))|((ليش|لماذا|لما|why|how).{0,20}(مت|متت|موت|died|did you die))|(سبب (موتك|موت))|(what killed you)/.test(t);
+  }
+
+  describeLastDeath(L) {
+    const d = this.lastDeath;
+    if (!d) return L('لم أمت بعد 😎', 'I have not died yet.');
+    const where = d.pos ? ` ${L('عند', 'at')} ${d.pos.x},${d.pos.y},${d.pos.z}` : '';
+    if (d.killer) return L(`آخر مرة مت: ${d.cause}${where}.`, `Last death: killed by ${d.killer}${where}.`);
+    return L(`آخر مرة مت: ${d.cause}${where}.`, `Last death: ${d.kind}${where}.`);
+  }
+
+  // =================================================================== المحادثة بالذكاء الاصطناعي
+  static ACTION_HINT = /(اجمع|اصنع|اعمل|هات|جيب|احضر|اجلب|روح|اذهب|تعال|اقتل|اهجم|ابني|ابن |احفر|عدن|اقطع|اصطد|اصهر|اطبخ|نام|ازرع|احمي|احرس|اتبع|ساعدني|دور على|ابحث|get |craft|make |build|mine|dig|chop|go to|come |kill|attack|bring|give me|smelt|cook|sleep|farm|follow|guard|protect|find |collect|gather|fetch)/i;
+
+  rememberChat(user, role, content) {
+    const h = this.chatHistory.get(user) || [];
+    h.push({ role, content: String(content).slice(0, 400) });
+    while (h.length > 10) h.shift();
+    this.chatHistory.set(user, h);
+    if (this.chatHistory.size > 40) this.chatHistory.delete(this.chatHistory.keys().next().value);
+  }
+
+  /** رد بقواعد المعرفة عندما لا يتوفر النموذج (أو يفشل) — لا يترك اللاعب بلا جواب مفيد */
+  fallbackChat(text, L, lng) {
+    const ans = this.kb.answer(text, lng);
+    if (ans && ans.confidence >= 0.35 && ans.text) return ans.text.replace(/\n+/g, ' • ');
+    if (llm.state.pulling) return L(`🧠 لسه بحمّل عقلي الاصطناعي (${llm.state.pulling.percent || 0}%)، جرّب بعد دقيقة. تقدر تعطيني أوامر مباشرة مثل: اجمع 10 خشب`, `🧠 My AI brain is still downloading (${llm.state.pulling.percent || 0}%). Meanwhile try: get 10 wood`);
+    if (config.llm.enabled && !llm.ready()) return L('🧠 عقلي الاصطناعي غير جاهز الآن، لكن أفهم الأوامر المباشرة: اجمع 10 خشب • اتبعني • اصنع معول حديد • مساعدة', '🧠 My AI brain is not ready yet, but I understand direct commands: get 10 wood • follow me • help');
+    return L('ما فهمت قصدك بالظبط 🤔 جرّب تقول: اجمع 10 خشب، اتبعني، اصنع معول حديد، أو اكتب مساعدة', 'I did not get that. Try: get 10 wood, follow me, or type help.');
+  }
+
   async handleWithLLM(text, origin, L) {
+    const lng = origin.lang === 'en' ? 'en' : 'ar';
+    const user = origin.user || 'web';
     if (!llm.ready()) {
-      this.reply(origin, L('لم أفهم الأمر. اكتب "مساعدة" لمعرفة أوامري.', 'I did not understand. Type "help" to see my commands.'));
+      this.reply(origin, this.fallbackChat(text, L, lng));
       return origin.replies || [];
     }
+    const looksLikeAction = Brain.ACTION_HINT.test(text);
     try {
-      const plan = await llm.plan(text, this.contextString(), skills.catalog(), this.kb.contextFor(text));
-      const valid = plan.actions.filter((a) => a && skills.get(String(a.skill)));
-      if (plan.reply) this.reply(origin, plan.reply);
-      if (valid.length) {
-        this.interruptForUser();
-        for (const a of valid) this.enqueue({ name: a.skill, args: a.args || {}, label: `${a.skill} ${JSON.stringify(a.args || {})}`.slice(0, 80), requester: origin.user, source: 'llm' });
-      } else if (!plan.reply) {
-        this.reply(origin, L('لم أفهم الأمر.', 'I did not understand.'));
+      if (looksLikeAction) {
+        try {
+          const plan = await llm.plan(text, this.contextString(), skills.catalog(), this.kb.contextFor(text));
+          const valid = plan.actions.filter((a) => a && skills.get(String(a.skill)));
+          if (valid.length) {
+            if (plan.reply) this.reply(origin, plan.reply);
+            this.interruptForUser();
+            for (const a of valid) this.enqueue({ name: a.skill, args: a.args || {}, label: `${a.skill} ${JSON.stringify(a.args || {})}`.slice(0, 80), requester: origin.user, source: 'llm' });
+            this.rememberChat(user, 'user', text);
+            this.rememberChat(user, 'assistant', plan.reply || 'تمام');
+            return origin.replies || [];
+          }
+          if (plan.reply) {
+            this.reply(origin, plan.reply);
+            this.rememberChat(user, 'user', text);
+            this.rememberChat(user, 'assistant', plan.reply);
+            return origin.replies || [];
+          }
+        } catch (e) {
+          log.debug(`plan فشل (${e.message}) — أنتقل للمحادثة`);
+        }
       }
+      // محادثة طبيعية بذاكرة قصيرة لكل لاعب
+      const out = await llm.converse(text, this.contextString(), this.kb.contextFor(text), lng, this.chatHistory.get(user) || [], { name: config.username });
+      this.rememberChat(user, 'user', text);
+      this.rememberChat(user, 'assistant', out);
+      this.reply(origin, out);
     } catch (e) {
-      log.warn(`LLM plan فشل: ${e.message}`);
-      this.reply(origin, L('لم أفهم الأمر.', 'I did not understand.'));
+      log.warn(`LLM فشل: ${e.message}`);
+      this.reply(origin, this.fallbackChat(text, L, lng));
     }
     return origin.replies || [];
   }
@@ -525,7 +617,7 @@ class Brain {
         let out = ans.text;
         if (ans.confidence < 0.6 && llm.ready()) {
           try {
-            out = await llm.converse(a.text, this.contextString(), this.kb.contextFor(a.text), lang(L));
+            out = await llm.converse(a.text, this.contextString(), this.kb.contextFor(a.text), lang(L), this.chatHistory.get(user) || [], { name: config.username });
           } catch {
             /* نبقى على جواب القاعدة */
           }
@@ -930,6 +1022,9 @@ class Brain {
       learnedSkills: Object.entries(mem.data.learnedSkills).map(([k, v]) => ({ name: k, description: v.description, ok: v.ok, fail: v.fail })),
       owners: config.owners,
       chat: this.lastReply.slice(-10),
+      lastDeath: this.lastDeath,
+      mobility: this.mobility.stats,
+      memoryMB: Math.round(process.memoryUsage().heapUsed / 1048576),
     };
   }
 }

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>🤖 لوحة تحكم بوت ماين كرافت</title>
+<style>
+  :root{--bg:#0b1020;--card:#141b34;--line:#243056;--txt:#e8ecff;--mut:#8b97c9;--ok:#34d399;--bad:#f87171;--warn:#fbbf24;--acc:#6366f1}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+  header{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);background:#0e1530;position:sticky;top:0;z-index:5}
+  h1{font-size:18px;margin:0} .pill{padding:3px 10px;border-radius:99px;font-size:12px;background:#1d2750}
+  .on{background:#0f3d2e;color:var(--ok)} .off{background:#3d1717;color:var(--bad)} .mid{background:#3d330f;color:var(--warn)}
+  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;padding:14px;max-width:1300px;margin:auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .card h2{margin:0 0 10px;font-size:14px;color:var(--mut);font-weight:600}
+  .row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;font-size:14px;border-bottom:1px dashed #1f294d} .row:last-child{border:0}
+  .bar{height:9px;border-radius:9px;background:#0b1020;overflow:hidden;margin:3px 0 8px} .bar>i{display:block;height:100%}
+  #logs{height:340px;overflow:auto;background:#080c1a;border-radius:10px;padding:8px;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;direction:rtl;text-align:right}
+  .l-warn{color:var(--warn)} .l-error{color:var(--bad)} .l-chat{color:#7dd3fc} .l-event{color:#a5b4fc} .l-info{color:#cbd5e1}
+  input,button,select{font:inherit;color:var(--txt);background:#0b1020;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+  button{cursor:pointer;background:var(--acc);border:0} button.sec{background:#1d2750} button.red{background:#b91c1c}
+  button:hover{filter:brightness(1.15)} .grid{display:flex;flex-wrap:wrap;gap:8px}
+  .cmd{display:flex;gap:8px} .cmd input{flex:1}
+  .inv{display:flex;flex-wrap:wrap;gap:6px} .inv span{background:#0b1020;border:1px solid var(--line);padding:3px 8px;border-radius:8px;font-size:12px}
+  .wide{grid-column:1/-1} small{color:var(--mut)}
+  #tokbox{display:none;padding:14px;max-width:420px;margin:30px auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>🤖 بوت ماين كرافت <small id="ver"></small></h1>
+  <div class="grid"><span id="st" class="pill off">غير متصل</span><span id="llm" class="pill">AI: …</span><span id="mem" class="pill">RAM</span></div>
+</header>
+
+<div id="tokbox" class="card">
+  <h2>🔐 أدخل رمز الدخول (token)</h2>
+  <div class="cmd"><input id="tok" placeholder="token" /><button onclick="saveTok()">دخول</button></div>
+</div>
+
+<main id="app">
+  <section class="card wide">
+    <h2>💬 تحدث مع البوت / أعطه أمراً</h2>
+    <div class="cmd"><input id="cmd" placeholder="مثال: اجمع 10 خشب • اتبعني • مين قتلك؟ • كيف أصنع معول حديد؟" onkeydown="if(event.key==='Enter')send()" /><button onclick="send()">إرسال</button></div>
+    <div id="replies" style="margin-top:10px;font-size:14px"></div>
+    <div class="grid" style="margin-top:10px">
+      <button class="sec" onclick="q('العب بنفسك')">🎮 لعب ذاتي</button>
+      <button class="sec" onclick="q('قف')">🛑 قف</button>
+      <button class="sec" onclick="q('اتبعني')">👣 اتبعني</button>
+      <button class="sec" onclick="q('تعال')">📍 تعال</button>
+      <button class="sec" onclick="q('حالتك')">❤️ حالتك</button>
+      <button class="sec" onclick="q('تقريرك')">📊 تقرير</button>
+      <button class="sec" onclick="q('مين قتلك')">💀 مين قتلك؟</button>
+      <button class="red" onclick="post('/api/stop')">⛔ إيقاف فوري</button>
+    </div>
+  </section>
+
+  <section class="card"><h2>❤️ الحالة</h2><div id="vit"></div></section>
+  <section class="card"><h2>📋 المهمة والبقاء</h2><div id="task"></div></section>
+  <section class="card"><h2>💀 آخر موت</h2><div id="death"></div></section>
+  <section class="card"><h2>🎒 الحقيبة</h2><div id="inv" class="inv"></div></section>
+
+  <section class="card wide"><h2>📜 السجل المباشر</h2><div id="logs"></div></section>
+
+  <section class="card wide">
+    <h2>🔌 الاتصال بالسيرفر</h2>
+    <div class="grid">
+      <input id="h" placeholder="عنوان السيرفر" /><input id="p" placeholder="المنفذ" size="6" /><input id="u" placeholder="اسم البوت" />
+      <button onclick="connect()">اتصال</button><button class="sec" onclick="post('/api/disconnect')">قطع</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const url = new URL(location.href);
+if (url.searchParams.get('token')) { localStorage.setItem('bot_token', url.searchParams.get('token')); history.replaceState({}, '', location.pathname); }
+let TOKEN = localStorage.getItem('bot_token') || '';
+let lastLog = 0;
+function saveTok(){ TOKEN = $('tok').value.trim(); localStorage.setItem('bot_token', TOKEN); location.reload(); }
+async function api(path, body){
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'content-type':'application/json', 'x-token': TOKEN }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { $('tokbox').style.display='block'; $('app').style.display='none'; throw new Error('unauthorized'); }
+  return r.json();
+}
+const post = (p, b={}) => api(p, b);
+const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function bar(v, max, color){ return `<div class="bar"><i style="width:${Math.max(0,Math.min(100,v/max*100))}%;background:${color}"></i></div>`; }
+async function send(){ const t = $('cmd').value.trim(); if(!t) return; $('cmd').value=''; q(t); }
+async function q(text){
+  $('replies').innerHTML = '<small>⏳ البوت يفكر…</small>';
+  try { const r = await post('/api/command', { text, user: 'web' }); $('replies').innerHTML = (r.replies||[]).map(x=>`<div>🤖 ${esc(x)}</div>`).join('') || '<small>تم ✅</small>'; } catch(e){ $('replies').textContent = '❌ ' + e.message; }
+}
+async function connect(){ await post('/api/connect', { host: $('h').value, port: $('p').value, username: $('u').value }); }
+async function tick(){
+  try {
+    const s = await api('/api/state');
+    const st = $('st'); st.textContent = s.connected ? 'متصل 🟢' : (s.status === 'connecting' ? 'جارٍ الاتصال…' : 'غير متصل'); st.className = 'pill ' + (s.connected ? 'on' : s.status === 'connecting' ? 'mid' : 'off');
+    const l = s.llm||{}; $('llm').textContent = 'AI: ' + (l.pulling ? `تنزيل ${l.pulling.percent||0}%` : l.available && l.installed ? (l.warmed ? 'جاهز ✅' : 'يسخن…') : 'غير جاهز'); $('llm').className = 'pill ' + (l.available && l.installed ? 'on' : 'mid');
+    $('mem').textContent = 'RAM ' + (s.memoryMB ?? '?') + 'MB';
+    if (!$('h').value && s.server) { $('h').value = s.server.host; $('p').value = s.server.port; $('u').value = s.server.username; }
+    const v = s.vitals;
+    $('vit').innerHTML = v ? `الصحة ${Math.round(v.health)}/20${bar(v.health,20,'#ef4444')}الجوع ${v.food}/20${bar(v.food,20,'#f59e0b')}
+      <div class="row"><span>📍 الموقع</span><b>${s.position?`${s.position.x}, ${s.position.y}, ${s.position.z}`:'-'}</b></div>
+      <div class="row"><span>🌍 البعد</span><b>${esc(s.dimension)}</b></div>
+      <div class="row"><span>👥 لاعبون</span><b>${esc((s.players||[]).join('، ')||'—')}</b></div>` : '<small>غير متصل بسيرفر. استخدم قسم الاتصال بالأسفل.</small>';
+    const t = s.task, sv = s.survival||{};
+    $('task').innerHTML = `<div class="row"><span>المهمة</span><b>${esc(t?t.label:'لا شيء')}</b></div>
+      <div class="row"><span>الملاحظة</span><b>${esc(t?.note||'—')}</b></div>
+      <div class="row"><span>الطابور</span><b>${(s.queue||[]).length}</b></div>
+      <div class="row"><span>🛡️ البقاء</span><b>${esc(sv.mode||'idle')}</b></div>
+      <div class="row"><span>🤖 لعب ذاتي</span><b>${s.autonomous?'نعم':'لا'}</b></div>
+      <div class="row"><span>🏊 قفزات/سباحة</span><b>${s.mobility?`${s.mobility.autoJumps} / ${s.mobility.swims}`:'-'}</b></div>`;
+    const d = s.lastDeath;
+    $('death').innerHTML = d ? `<div class="row"><span>السبب</span><b>${esc(d.cause)}</b></div><div class="row"><span>القاتل</span><b>${esc(d.killerAr||d.killer||'—')}</b></div><div class="row"><span>المكان</span><b>${d.pos?`${d.pos.x}, ${d.pos.y}, ${d.pos.z}`:'—'}</b></div><div class="row"><span>المصدر</span><small>${esc(d.source)}${d.raw?' — '+esc(d.raw):''}</small></div>` : '<small>لم يمت بعد 😎</small>';
+    $('inv').innerHTML = (s.inventory||[]).map(i=>`<span>${esc(i.name)} ×${i.count}</span>`).join('') || '<small>فارغة</small>';
+    const lg = await api('/api/logs?n=80&after=' + lastLog);
+    if (lg.logs?.length) {
+      const box = $('logs'); const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+      for (const e of lg.logs) { lastLog = Math.max(lastLog, e.id); const d = document.createElement('div'); d.className = 'l-' + e.level; d.textContent = new Date(e.t).toLocaleTimeString() + ' ' + e.msg; box.appendChild(d); }
+      while (box.childNodes.length > 400) box.removeChild(box.firstChild);
+      if (stick) box.scrollTop = box.scrollHeight;
+    }
+  } catch(e) { if (e.message !== 'unauthorized') $('st').textContent = 'انقطع الاتصال بالواجهة'; }
+}
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

@@ -184,7 +184,7 @@ function extractJson(text) {
   return null;
 }
 
-async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxTokens = 600 } = {}) {
+async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxTokens = 600, extra = {} } = {}) {
   if (!config.llm.enabled || !state.available || !state.installed) throw new Error('llm_unavailable');
   const started = Date.now();
   const res = await http(
@@ -194,7 +194,7 @@ async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxT
       messages,
       stream: false,
       ...(json ? { format: 'json' } : {}),
-      options: { temperature, num_ctx: 4096, num_predict: maxTokens },
+      options: { temperature, num_ctx: 4096, num_predict: maxTokens, ...extra },
       keep_alive: '30m',
     },
     timeoutMs || config.llm.timeoutMs,
@@ -239,10 +239,51 @@ async function replan(task, error, context, catalog) {
   return { reply: j.reply || '', actions: Array.isArray(j.actions) ? j.actions.slice(0, 8) : [] };
 }
 
-async function converse(text, context, kbContext = '', lang = 'ar') {
-  const sys = `You are a friendly Minecraft Java Edition expert bot playing on a server. Answer briefly (max 2 short sentences, under 220 characters) in ${lang === 'ar' ? 'Arabic' : 'the user language'}. Be accurate about Minecraft facts; if unsure say so.`;
-  const user = `Context: ${context}\n${kbContext ? `Knowledge: ${kbContext}\n` : ''}Message: ${text}`;
-  return (await chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { temperature: 0.5, maxTokens: 160 })).trim();
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+
+/** ينظف رد النموذج: يزيل الماركداون/البادئات ويقصّه لحجم رسالة ماين كرافت */
+function cleanReply(t) {
+  let out = String(t || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*(assistant|bot|ai|المساعد|البوت)\s*[:：]\s*/i, '')
+    .replace(/[*_#`>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/^".*"$/.test(out)) out = out.slice(1, -1);
+  if (out.length > 230) {
+    const cut = out.slice(0, 230);
+    const i = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('؟'), cut.lastIndexOf('!'), cut.lastIndexOf('،'));
+    out = i > 80 ? cut.slice(0, i + 1) : cut + '…';
+  }
+  return out;
+}
+
+/**
+ * محادثة طبيعية. history = [{role:'user'|'assistant', content}] آخر الرسائل مع هذا اللاعب.
+ * يمنع الانحراف للصينية، ويعيد المحاولة مرة بتعليمات أشد إن خرج الرد معطوباً.
+ */
+async function converse(text, context, kbContext = '', lang = 'ar', history = [], persona = {}) {
+  const name = persona.name || 'AIPlayer';
+  const langRule = lang === 'ar'
+    ? 'Reply ONLY in Arabic (simple, friendly, you may use light Egyptian/Gulf dialect like the user). Never use Chinese/Japanese/English words except Minecraft item names.'
+    : "Reply in the user's language (English unless they write otherwise).";
+  const sys = `You are "${name}", a smart, friendly AI player living inside a Minecraft Java Edition server. You can mine, craft, fight, explore and chat with players.
+${langRule}
+Style: natural and short — 1 or 2 sentences, under 200 characters, no lists, no markdown, no emojis spam (max one). Talk like a teammate, not like a manual.
+Be honest: if you don't know a Minecraft fact, say so briefly. If the player asks you to DO something, say you will and what first.
+Your current state (use it when relevant): ${context}`;
+  const msgs = [{ role: 'system', content: sys }];
+  if (kbContext) msgs.push({ role: 'system', content: `Minecraft facts that may help: ${kbContext}` });
+  for (const h of history.slice(-8)) msgs.push(h);
+  msgs.push({ role: 'user', content: text });
+  const run = async (temperature, strict) => {
+    const m = strict ? [...msgs.slice(0, 1), { role: 'system', content: `IMPORTANT: ${langRule} Keep it under 2 short sentences.` }, ...msgs.slice(1)] : msgs;
+    return cleanReply(await chat(m, { temperature, maxTokens: 130, timeoutMs: 60000, extra: { repeat_penalty: 1.12, top_p: 0.9 } }));
+  };
+  let out = await run(0.55, false);
+  if (!out || (lang === 'ar' && (CJK.test(out) || !/[\u0600-\u06FF]/.test(out))) || CJK.test(out)) out = await run(0.3, true);
+  if (!out || CJK.test(out)) throw new Error('llm_bad_reply');
+  return out;
 }
 
 async function writeSkill(description, apiDoc) {

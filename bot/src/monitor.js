@@ -49,10 +49,10 @@ class Monitor {
     // ---- تعثر أثناء التنقل
     const pf = b.bot.pathfinder;
     const moving = pf.isMoving?.() && !pf.isMining?.() && !pf.isBuilding?.();
-    if (moving && this.samples.length >= 7) {
-      const old = this.samples[this.samples.length - 7];
+    if (moving && this.samples.length >= 5) {
+      const old = this.samples[this.samples.length - 5];
       const moved = old.pos.distanceTo(pos);
-      if (moved < 0.7 && now - old.t >= 6000) {
+      if (moved < 0.6 && now - old.t >= 4000) {
         ctx.stuckLevel = (ctx.stuckLevel || 0) + 1;
         this.stuckEvents++;
         b.log.warn(`⚠️ أنا عالق (مستوى ${ctx.stuckLevel}) — أحاول التحرر`);
@@ -78,36 +78,58 @@ class Monitor {
     mem.addLesson('stuck', `تعثرت قرب ${Math.floor(bot.entity.position.x)},${Math.floor(bot.entity.position.y)},${Math.floor(bot.entity.position.z)} (مستوى ${level})`);
     try {
       bot.pathfinder.stop();
+      const mob = this.brain.mobility;
       switch (Math.min(level, 5)) {
         case 0:
-        case 1:
-        case 2: {
+        case 1: {
+          // قفزة بسيطة مع خطوة جانبية لتجاوز حافة/بلوك
           bot.setControlState('jump', true);
-          bot.setControlState(['left', 'right', 'back'][Math.floor(Math.random() * 3)], true);
-          await sleepMs(500);
+          bot.setControlState('forward', true);
+          bot.setControlState(['left', 'right'][Math.floor(Math.random() * 2)], true);
+          await sleepMs(600);
+          break;
+        }
+        case 2: {
+          // قفزة ركض (باركور) باتجاه الهدف إن وُجد وإلا للأمام
+          const g = bot.pathfinder.goal;
+          if (g && typeof g.x === 'number' && typeof g.z === 'number') await bot.lookAt(new Vec3(g.x + 0.5, bot.entity.position.y + 1.6, g.z + 0.5), true).catch(() => {});
+          if (mob) await mob.gapJump(ctx);
+          else {
+            bot.setControlState('sprint', true);
+            bot.setControlState('forward', true);
+            bot.setControlState('jump', true);
+            await sleepMs(700);
+          }
           break;
         }
         case 3: {
-          // اكسر ما أمامك
+          // اكسر ما أمامك (بلوكان: القدمين والرأس)
           const dir = new Vec3(-Math.sin(bot.entity.yaw), 0, -Math.cos(bot.entity.yaw));
           const base = bot.entity.position.floored();
           for (const dy of [1, 0]) {
             const b = bot.blockAt(base.offset(Math.round(dir.x), dy, Math.round(dir.z)));
             if (b && b.diggable && b.boundingBox === 'block') await bot.dig(b, true).catch(() => {});
           }
+          bot.setControlState('forward', true);
+          bot.setControlState('jump', true);
+          await sleepMs(500);
           break;
         }
         case 4: {
-          // ارفع نفسك ببلوك أو انتقل لموضع عشوائي قريب
+          // اخرج من الحفرة: عمود بلوكات أو درج حفر
+          bot.clearControlStates();
+          if (mob) await mob.climbOut(ctx).catch(() => {});
+          break;
+        }
+        default: {
+          // آخر الحلول: اتجاه عشوائي بالكامل
           bot.look(Math.random() * Math.PI * 2, 0, true);
           bot.setControlState('forward', true);
           bot.setControlState('sprint', true);
           bot.setControlState('jump', true);
-          await sleepMs(900);
+          await sleepMs(1200);
           break;
         }
-        default:
-          break;
       }
     } finally {
       bot.clearControlStates();

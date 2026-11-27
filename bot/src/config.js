@@ -26,6 +26,7 @@ const defaults = {
   language: env.BOT_LANG || 'ar',
   autonomous: env.BOT_AUTONOMOUS === 'true', // اللعب الذاتي عند الفراغ
   respondToAllChat: env.BOT_RESPOND_ALL === 'true', // الرد على أي رسالة دون ذكر اسمه
+  viewDistance: Number(env.BOT_VIEW_DISTANCE) || 6, // مسافة الرؤية بالشانكات (أقل = ذاكرة أقل)
   chatPrefixes: ['!', 'bot', 'بوت', '@bot'],
   api: {
     port: Number(env.BOT_API_PORT) || 3001,

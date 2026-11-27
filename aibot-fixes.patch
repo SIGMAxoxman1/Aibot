@@ -1,0 +1,1639 @@
+diff --git a/.github/workflows/run-bot.yml b/.github/workflows/run-bot.yml
+index 9f7bb73..040262f 100644
+--- a/.github/workflows/run-bot.yml
++++ b/.github/workflows/run-bot.yml
+@@ -1,5 +1,9 @@
+-# تشغيل البوت على GitHub Actions (حتى ~6 ساعات للتشغيل الواحد) مع الذكاء الاصطناعي المحلي.
+-# Actions ← Run bot ← أدخل عنوان السيرفر. الذاكرة تُحفظ بين التشغيلات عبر cache.
++# تشغيل البوت على GitHub Actions (حتى ~6 ساعات للتشغيل الواحد) مع الذكاء الاصطناعي المحلي (Ollama)
++# + رابط مباشر على الإنترنت للوحة التحكم عبر نفق Cloudflare (يظهر في سجل التشغيل وفي Summary).
++# الاستخدام: Actions ← Run bot ← أدخل عنوان السيرفر. الذاكرة تُحفظ بين التشغيلات عبر cache.
++#
++# 🔐 للأمان: أضف سراً باسم BOT_PANEL_TOKEN (Settings → Secrets → Actions) ليُطلب منك عند فتح الرابط.
++#    إن لم تضفه يُولَّد رمز عشوائي ويُضاف للرابط (لأن سجلات المستودعات العامة مرئية للجميع، فالأفضل إضافة السر).
+ name: Run bot
+ 
+ on:
+@@ -26,6 +30,9 @@ on:
+       owners:
+         description: "أسماء المالكين مفصولة بفاصلة"
+         default: ""
++      respond_all:
++        description: "الرد على أي رسالة شات (للمالكين فقط إن حدّدتهم) بدون كتابة اسم البوت"
++        default: "true"
+       model:
+         description: "نموذج Ollama"
+         default: "qwen2.5:3b"
+@@ -36,6 +43,9 @@ jobs:
+     timeout-minutes: 355
+     env:
+       OLLAMA_MODEL: ${{ inputs.model }}
++      OLLAMA_NUM_PARALLEL: "1"
++      OLLAMA_MAX_LOADED_MODELS: "1"
++      OLLAMA_KEEP_ALIVE: "60m"
+ 
+     steps:
+       - uses: actions/checkout@v4
+@@ -44,7 +54,7 @@ jobs:
+         with:
+           node-version: 22
+ 
+-      - run: npm install
++      - run: npm install --no-audit --no-fund
+ 
+       - name: Restore bot memory
+         uses: actions/cache@v4
+@@ -62,7 +72,7 @@ jobs:
+       - name: Install Ollama and pull model
+         run: bash scripts/setup-ai.sh
+ 
+-      - name: Run bot
++      - name: Run bot + public tunnel
+         env:
+           MC_HOST: ${{ inputs.host }}
+           MC_PORT: ${{ inputs.port }}
+@@ -71,7 +81,27 @@ jobs:
+           MC_AUTOCONNECT: "true"
+           BOT_AUTONOMOUS: ${{ inputs.autonomous }}
+           BOT_OWNERS: ${{ inputs.owners }}
+-        run: timeout ${{ inputs.minutes }}m node bot/index.js || true
++          BOT_RESPOND_ALL: ${{ inputs.respond_all }}
++          BOT_RUN_MINUTES: ${{ inputs.minutes }}
++          BOT_API_HOST: 0.0.0.0
++          BOT_API_PORT: "3001"
++          BOT_VIEW_DISTANCE: "6"
++          BOT_HEAP_MB: "3072"
++          BOT_MEM_LIMIT_MB: "2300"
++          PANEL_SECRET: ${{ secrets.BOT_PANEL_TOKEN }}
++        run: |
++          if [ -n "${PANEL_SECRET:-}" ]; then
++            export BOT_API_TOKEN="$PANEL_SECRET"
++            export SHOW_TOKEN_IN_URL=false
++          else
++            export BOT_API_TOKEN="$(openssl rand -hex 8)"
++            export SHOW_TOKEN_IN_URL=true
++          fi
++          # المشرف يعيد تشغيل البوت تلقائياً عند أي انهيار/امتلاء ذاكرة حتى انتهاء المدة
++          node bot/supervisor.js &
++          SUP=$!
++          bash scripts/tunnel.sh 3001 "$BOT_API_TOKEN"
++          wait $SUP || true
+ 
+       - name: Upload memory
+         if: always()
+diff --git a/README.md b/README.md
+index c911902..2b3fa95 100644
+--- a/README.md
++++ b/README.md
+@@ -99,3 +99,19 @@ src/                      لوحة تحكم Next.js (+ proxy + تشغيل الب
+ - الصندوق الرملي لـ`skillForge` ليس حاجز أمان مطلقاً: فعّل `BOT_OWNERS` ولا تفتح اللوحة للعامة بلا كلمة مرور.
+ - على سيرفرات فيها حماية ضد البوتات (anti-cheat) قد يُطرد البوت؛ استخدمه على سيرفرك أو بإذن المالك.
+ - حسابات Microsoft: ضع `MC_AUTH=microsoft` وسيطلب تسجيل الدخول عبر الرابط الظاهر في السجل.
++
++---
++
++## 🛠️ إصلاحات الإصدار الأخير
++
++| المشكلة | الإصلاح |
++|---|---|
++| سيل `Trace: entity.objectType is deprecated` وانهيار `heap out of memory` | إزالة استخدام `objectType`، كتم التحذير، `viewDistance=6` بدل 12، مراقب ذاكرة يعيد التشغيل بهدوء، و`bot/supervisor.js` يعيد تشغيل البوت تلقائياً |
++| `craft copper_ingot فشل: تسلسل متطلبات أعمق من اللازم` | كشف الحلقات في `acquire` + تجاهل وصفات «فك الضغط» (كتلة نحاس → سبائك) ← يصهر الخام بدلاً من ذلك |
++| يعلق بسبب بلوك ولا يقفز | `bot/src/mobility.js`: قفز تلقائي عند الاصطدام + إصلاح خطأ كان يصفّر `stuckLevel` فلا تتصاعد حلول التحرر (قفز ← باركور ← حفر ← عمود بلوكات) |
++| لا يعرف السباحة | سباحة تلقائية للأعلى + التوجه لأقرب يابسة عند الغرق |
++| لا يعرف من قتله | `bot/src/deaths.js`: يقرأ رسالة الموت من السيرفر + يتتبع آخر من ضربه. اسأله «مين قتلك؟» |
++| الذكاء الاصطناعي في الشات «خربان» | محادثة بذاكرة لكل لاعب، منع الانحراف للصينية، فصل «أمر» عن «كلام»، وردود احتياطية مفيدة بدل «لم أفهم» |
++| لا يوجد رابط مباشر | لوحة ويب مدمجة على المنفذ 3001 + `scripts/tunnel.sh` (Cloudflare ← localhost.run ← localtunnel) مع حارس يعيد فتح النفق. الرابط يظهر في سجل التشغيل وفي **Summary** |
++
++🔐 أضف سراً `BOT_PANEL_TOKEN` في Settings → Secrets → Actions لحماية لوحة التحكم.
+diff --git a/bot/index.js b/bot/index.js
+index 60c633c..6641cfa 100644
+--- a/bot/index.js
++++ b/bot/index.js
+@@ -1,8 +1,22 @@
+ 'use strict';
+ /**
+- * نقطة تشغيل البوت:  node bot/index.js
+- * يشغّل: العقل (Brain) + واجهة HTTP للتحكم. لوحة التحكم (Next.js) تتصل بهذه الواجهة.
++ * نقطة تشغيل البوت:  node bot/index.js   (أو الموصى به: node bot/supervisor.js)
++ * يشغّل: العقل (Brain) + واجهة HTTP/ويب للتحكم. لوحة التحكم (Next.js) أو صفحة / المدمجة تتصل بهذه الواجهة.
+  */
++
++// ⚠️ مكتبة prismarine-entity تطبع console.trace مع كل قراءة لـ entity.objectType المهجورة (آلاف المرات)،
++// فتُغرق السجل. نكتم هذا التحذير تحديداً ونُبقي بقية السجلات.
++const _trace = console.trace.bind(console);
++console.trace = (...a) => {
++  if (typeof a[0] === 'string' && a[0].includes('is deprecated')) return;
++  _trace(...a);
++};
++const _warn = console.warn.bind(console);
++console.warn = (...a) => {
++  if (typeof a[0] === 'string' && a[0].includes('objectType is deprecated')) return;
++  _warn(...a);
++};
++
+ const { config } = require('./src/config');
+ const log = require('./src/logger');
+ const { Brain } = require('./src/brain');
+@@ -21,11 +35,31 @@ if (config.autoConnect && config.host) {
+   log.info('⏳ بانتظار الأمر: افتح لوحة التحكم أو أرسل POST /api/connect أو /api/command {"text":"ادخل سيرفر IP:PORT"}');
+ }
+ 
+-const shutdown = async () => {
++let stopping = false;
++const shutdown = async (code = 0) => {
++  if (stopping) return;
++  stopping = true;
+   log.info('إيقاف البوت...');
+   await brain.disconnect(true).catch(() => {});
+   brain.mem.save(true);
+-  process.exit(0);
++  process.exit(code);
+ };
+-process.on('SIGINT', shutdown);
+-process.on('SIGTERM', shutdown);
++process.on('SIGINT', () => shutdown(0));
++process.on('SIGTERM', () => shutdown(0));
++
++// ---------------------------------------------------------------- مراقب الذاكرة
++// إن تجاوز الـ heap الحد الآمن نعيد تشغيل العملية بهدوء (يعيد المشرف تشغيلها فوراً وتبقى الذاكرة محفوظة)
++// بدلاً من الانهيار بـ "JavaScript heap out of memory" بعد ساعات.
++const LIMIT_MB = Number(process.env.BOT_MEM_LIMIT_MB) || 2200;
++let hot = 0;
++const memTimer = setInterval(() => {
++  const mb = process.memoryUsage().heapUsed / 1048576;
++  if (mb > LIMIT_MB) hot++;
++  else hot = 0;
++  if (mb > LIMIT_MB * 0.8) log.warn(`🧠 استهلاك الذاكرة مرتفع: ${Math.round(mb)}MB (الحد ${LIMIT_MB}MB)`);
++  if (hot >= 2) {
++    log.warn('♻️ سأعيد تشغيل البوت لتفريغ الذاكرة (سيعود تلقائياً).');
++    shutdown(75);
++  }
++}, 15000);
++memTimer.unref?.();
+diff --git a/bot/src/brain.js b/bot/src/brain.js
+index 48e236a..0ca128a 100644
+--- a/bot/src/brain.js
++++ b/bot/src/brain.js
+@@ -20,6 +20,8 @@ const { Ctx, AbortError, SkillError, sleepMs } = require('./ctx');
+ const { Survival } = require('./survival');
+ const { Monitor } = require('./monitor');
+ const { Autopilot } = require('./autopilot');
++const { Mobility } = require('./mobility');
++const { DeathTracker } = require('./deaths');
+ const gather = require('./skills/gather');
+ const gear = require('./skills/gear');
+ 
+@@ -64,6 +66,10 @@ class Brain {
+     this.autopilot = new Autopilot(this);
+     this.autonomous = !!config.autonomous;
+     this.deathCause = null;
++    this.lastDeath = null;
++    this.mobility = new Mobility(this);
++    this.deaths = new DeathTracker(this);
++    this.chatHistory = new Map(); // اسم اللاعب -> آخر رسائل المحادثة
+     this.monitor.start();
+     this.idleTimer = setInterval(() => this.onIdleTick(), 4000);
+     this.idleTimer.unref?.();
+@@ -154,6 +160,7 @@ class Brain {
+           },
+           hideErrors: true,
+           checkTimeoutInterval: 90000,
++          viewDistance: config.viewDistance || 6, // عدد أقل من الشانكات = ذاكرة أقل بكثير (كانت 12 افتراضياً)
+         });
+       let bot;
+       try {
+@@ -186,6 +193,8 @@ class Brain {
+     clearTimeout(this.reconnectTimer);
+     this.cancelAll('disconnect');
+     this.survival.detach();
++    this.mobility.detach();
++    this.deaths.detach();
+     const bot = this.bot;
+     this.bot = null;
+     this.connected = false;
+@@ -232,6 +241,8 @@ class Brain {
+       log.info(`🎮 دخلت اللعبة (إصدار ${bot.version}) في ${bot.entity.position}`);
+       this.setupMovements(bot);
+       this.survival.attach(bot);
++      this.mobility.attach(bot);
++      this.deaths.attach(bot);
+       if (!mem.getLocation('home') && !mem.getLocation('spawn')) mem.setLocation('spawn', bot.entity.position, bot.game.dimension);
+       this.say(config.language === 'ar' ? '👋 وصلت! اكتب "!مساعدة" لمعرفة ما أستطيع فعله.' : '👋 I am here! Type "!help".');
+     });
+@@ -275,6 +286,8 @@ class Brain {
+       this.status = 'offline';
+       this.cancelAll('disconnected');
+       this.survival.detach();
++      this.mobility.detach();
++      this.deaths.detach();
+       this.bot = null;
+       this.scheduleReconnect();
+     });
+@@ -291,7 +304,9 @@ class Brain {
+     mv.allow1by1towers = true;
+     mv.allowParkour = true;
+     mv.allowSprinting = true;
+-    mv.maxDropDown = config.safety.maxFallDistance;
++    mv.canOpenDoors = true;
++    mv.allowFreeMotion = false;
++    mv.maxDropDown = Math.max(3, config.safety.maxFallDistance);
+     const ids = (names) => names.map((n) => mc.blocksByName[n]?.id).filter((x) => x !== undefined);
+     for (const id of ids(['fire', 'soul_fire', 'cactus', 'magma_block', 'sweet_berry_bush', 'campfire', 'soul_campfire', 'wither_rose', 'powder_snow', 'lava', 'cobweb', 'web'])) mv.blocksToAvoid.add(id);
+     for (const id of ids(PROTECTED_BLOCKS)) mv.blocksCantBreak.add(id);
+@@ -303,15 +318,32 @@ class Brain {
+ 
+   onDeath() {
+     const bot = this.bot;
+-    const pos = bot?.entity?.position;
+-    let cause = this.survival.threats?.[0]?.name ? `قتلني ${this.survival.threats[0].name}` : this.survival.mode === 'hazard' ? `خطر بيئي: ${this.survival.reason}` : 'سبب غير معروف (ربما سقوط/جوع)';
+-    if (!this.survival.threats?.length && bot && bot.entity && bot.entity.velocity.y < -0.8) cause = 'سقوط من ارتفاع عالٍ';
+-    log.warn(`💀 مت! ${cause}`);
+-    mem.addDeath(cause, pos, bot?.game?.dimension);
+-    mem.addLesson('death', `مت بسبب: ${cause}. أتجنب هذه المنطقة وأجهز عتاداً أفضل قبل العودة.`);
++    const pos = bot?.entity?.position?.clone?.();
++    const dim = bot?.game?.dimension;
++    log.warn('💀 مت! أحلل السبب...');
+     this.cancelAll('died');
+     this.autopilot.failures.set('night', { n: 1, until: Date.now() + 60000 });
+-    this.say(config.language === 'ar' ? `💀 مت (${cause}). سأتعلم من ذلك.` : `💀 I died (${cause}). I will learn from it.`);
++    // نمهل نصف ثانية كي تصل رسالة الموت من السيرفر ثم نحدد القاتل بدقة
++    setTimeout(() => {
++      let info;
++      try {
++        info = this.deaths.explain();
++      } catch (e) {
++        info = { cause: 'سبب غير معروف', killer: null, kind: 'unknown', source: 'error' };
++        log.debug(`death explain: ${e.message}`);
++      }
++      this.lastDeath = { ...info, pos: pos ? { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) } : null, dim };
++      const cause = info.cause + (info.killer && !info.cause.includes(info.killerAr || info.killer) ? ` (${info.killerAr || info.killer})` : '');
++      log.warn(`💀 سبب الموت: ${cause} [مصدر: ${info.source}]${info.raw ? ` — "${info.raw}"` : ''}`);
++      mem.addDeath(cause, pos, dim);
++      if (info.killer) {
++        const killers = (mem.data.facts.killers ||= {});
++        killers[info.killer] = (killers[info.killer] || 0) + 1;
++      }
++      const tip = info.kind === 'fall' ? 'أنتبه للمرتفعات وأحمل دلو ماء' : info.kind === 'lava' ? 'أبتعد عن الحمم وأحفر بحذر' : info.kind === 'drown' ? 'أسبح للأعلى وأتجنب الماء العميق' : info.killer ? `أجهز سلاحاً ودرعاً قبل مواجهة ${info.killerAr || info.killer}` : 'أجهز عتاداً أفضل قبل العودة';
++      mem.addLesson('death', `مت بسبب: ${cause}. ${tip}.`);
++      this.say(config.language === 'ar' ? `💀 مت — ${cause}. ${tip}.` : `💀 I died — ${info.killer || info.kind}. I will learn from it.`);
++    }, 600);
+   }
+ 
+   // =================================================================== كلام
+@@ -365,7 +397,8 @@ class Brain {
+     log.chat(`${type === 'whisper' ? '(همس) ' : ''}${user}: ${message}`);
+ 
+     let text = String(message).trim();
+-    let addressed = type === 'whisper' || config.respondToAllChat;
++    // «الرد على الجميع»: إن وُجد مالكون فنرد تلقائياً على المالكين فقط (كي لا نزعج بقية اللاعبين)
++    let addressed = type === 'whisper' || (config.respondToAllChat && (!config.owners.length || this.isOwner(user)));
+     const lower = text.toLowerCase();
+     const myName = this.bot.username.toLowerCase();
+     for (const p of [myName, ...config.chatPrefixes.map((x) => x.toLowerCase())]) {
+@@ -406,7 +439,7 @@ class Brain {
+     const inv = Object.entries(new Ctx(this).inv()).slice(0, 15).map(([k, v]) => `${k}x${v}`).join(',');
+     const locs = Object.keys(mem.data.locations).slice(0, 8).join(',');
+     const lessons = mem.recentLessons(3).map((l) => l.text).join(' | ');
+-    return `pos=${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)} dim=${bot.game?.dimension} hp=${Math.round(bot.health)} food=${bot.food} time=${bot.time?.timeOfDay} inv=[${inv}] places=[${locs}] lessons=[${lessons}] task=${this.current?.label || 'none'}`;
++    return `pos=${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)} dim=${bot.game?.dimension} hp=${Math.round(bot.health)} food=${bot.food} time=${bot.time?.timeOfDay} inv=[${inv}] places=[${locs}] lessons=[${lessons}] task=${this.current?.label || 'none'} lastDeath=${this.lastDeath ? this.lastDeath.cause : 'none'}`;
+   }
+ 
+   /** نقطة الدخول الموحدة لأي نص (شات/API/موقع) */
+@@ -414,6 +447,10 @@ class Brain {
+     const lang = AR.test(text) ? 'ar' : /[a-z]/i.test(text) ? 'en' : config.language;
+     const L = (ar, en) => (lang === 'ar' ? ar : en);
+     origin.lang = lang;
++    if (this.isDeathQuestion(text)) {
++      this.reply(origin, this.describeLastDeath(L));
++      return origin.replies || [];
++    }
+     let parsed = nlu.parse(text, { kb: this.kb, locations: mem.data.locations });
+     log.event(`🧭 فهمت: ${parsed ? parsed.intent : 'غير مفهوم'} ${parsed?.args ? JSON.stringify(parsed.args) : ''}`);
+ 
+@@ -424,24 +461,79 @@ class Brain {
+     return origin.replies || [];
+   }
+ 
++  // =================================================================== أسئلة الموت
++  isDeathQuestion(text) {
++    const t = String(text).toLowerCase();
++    return /((مين|من|منو|مَن|who).{0,20}(قتلك|موتك|قتلك|killed you|got you|killed u))|((ليش|لماذا|لما|why|how).{0,20}(مت|متت|موت|died|did you die))|(سبب (موتك|موت))|(what killed you)/.test(t);
++  }
++
++  describeLastDeath(L) {
++    const d = this.lastDeath;
++    if (!d) return L('لم أمت بعد 😎', 'I have not died yet.');
++    const where = d.pos ? ` ${L('عند', 'at')} ${d.pos.x},${d.pos.y},${d.pos.z}` : '';
++    if (d.killer) return L(`آخر مرة مت: ${d.cause}${where}.`, `Last death: killed by ${d.killer}${where}.`);
++    return L(`آخر مرة مت: ${d.cause}${where}.`, `Last death: ${d.kind}${where}.`);
++  }
++
++  // =================================================================== المحادثة بالذكاء الاصطناعي
++  static ACTION_HINT = /(اجمع|اصنع|اعمل|هات|جيب|احضر|اجلب|روح|اذهب|تعال|اقتل|اهجم|ابني|ابن |احفر|عدن|اقطع|اصطد|اصهر|اطبخ|نام|ازرع|احمي|احرس|اتبع|ساعدني|دور على|ابحث|get |craft|make |build|mine|dig|chop|go to|come |kill|attack|bring|give me|smelt|cook|sleep|farm|follow|guard|protect|find |collect|gather|fetch)/i;
++
++  rememberChat(user, role, content) {
++    const h = this.chatHistory.get(user) || [];
++    h.push({ role, content: String(content).slice(0, 400) });
++    while (h.length > 10) h.shift();
++    this.chatHistory.set(user, h);
++    if (this.chatHistory.size > 40) this.chatHistory.delete(this.chatHistory.keys().next().value);
++  }
++
++  /** رد بقواعد المعرفة عندما لا يتوفر النموذج (أو يفشل) — لا يترك اللاعب بلا جواب مفيد */
++  fallbackChat(text, L, lng) {
++    const ans = this.kb.answer(text, lng);
++    if (ans && ans.confidence >= 0.35 && ans.text) return ans.text.replace(/\n+/g, ' • ');
++    if (llm.state.pulling) return L(`🧠 لسه بحمّل عقلي الاصطناعي (${llm.state.pulling.percent || 0}%)، جرّب بعد دقيقة. تقدر تعطيني أوامر مباشرة مثل: اجمع 10 خشب`, `🧠 My AI brain is still downloading (${llm.state.pulling.percent || 0}%). Meanwhile try: get 10 wood`);
++    if (config.llm.enabled && !llm.ready()) return L('🧠 عقلي الاصطناعي غير جاهز الآن، لكن أفهم الأوامر المباشرة: اجمع 10 خشب • اتبعني • اصنع معول حديد • مساعدة', '🧠 My AI brain is not ready yet, but I understand direct commands: get 10 wood • follow me • help');
++    return L('ما فهمت قصدك بالظبط 🤔 جرّب تقول: اجمع 10 خشب، اتبعني، اصنع معول حديد، أو اكتب مساعدة', 'I did not get that. Try: get 10 wood, follow me, or type help.');
++  }
++
+   async handleWithLLM(text, origin, L) {
++    const lng = origin.lang === 'en' ? 'en' : 'ar';
++    const user = origin.user || 'web';
+     if (!llm.ready()) {
+-      this.reply(origin, L('لم أفهم الأمر. اكتب "مساعدة" لمعرفة أوامري.', 'I did not understand. Type "help" to see my commands.'));
++      this.reply(origin, this.fallbackChat(text, L, lng));
+       return origin.replies || [];
+     }
++    const looksLikeAction = Brain.ACTION_HINT.test(text);
+     try {
+-      const plan = await llm.plan(text, this.contextString(), skills.catalog(), this.kb.contextFor(text));
+-      const valid = plan.actions.filter((a) => a && skills.get(String(a.skill)));
+-      if (plan.reply) this.reply(origin, plan.reply);
+-      if (valid.length) {
+-        this.interruptForUser();
+-        for (const a of valid) this.enqueue({ name: a.skill, args: a.args || {}, label: `${a.skill} ${JSON.stringify(a.args || {})}`.slice(0, 80), requester: origin.user, source: 'llm' });
+-      } else if (!plan.reply) {
+-        this.reply(origin, L('لم أفهم الأمر.', 'I did not understand.'));
++      if (looksLikeAction) {
++        try {
++          const plan = await llm.plan(text, this.contextString(), skills.catalog(), this.kb.contextFor(text));
++          const valid = plan.actions.filter((a) => a && skills.get(String(a.skill)));
++          if (valid.length) {
++            if (plan.reply) this.reply(origin, plan.reply);
++            this.interruptForUser();
++            for (const a of valid) this.enqueue({ name: a.skill, args: a.args || {}, label: `${a.skill} ${JSON.stringify(a.args || {})}`.slice(0, 80), requester: origin.user, source: 'llm' });
++            this.rememberChat(user, 'user', text);
++            this.rememberChat(user, 'assistant', plan.reply || 'تمام');
++            return origin.replies || [];
++          }
++          if (plan.reply) {
++            this.reply(origin, plan.reply);
++            this.rememberChat(user, 'user', text);
++            this.rememberChat(user, 'assistant', plan.reply);
++            return origin.replies || [];
++          }
++        } catch (e) {
++          log.debug(`plan فشل (${e.message}) — أنتقل للمحادثة`);
++        }
+       }
++      // محادثة طبيعية بذاكرة قصيرة لكل لاعب
++      const out = await llm.converse(text, this.contextString(), this.kb.contextFor(text), lng, this.chatHistory.get(user) || [], { name: config.username });
++      this.rememberChat(user, 'user', text);
++      this.rememberChat(user, 'assistant', out);
++      this.reply(origin, out);
+     } catch (e) {
+-      log.warn(`LLM plan فشل: ${e.message}`);
+-      this.reply(origin, L('لم أفهم الأمر.', 'I did not understand.'));
++      log.warn(`LLM فشل: ${e.message}`);
++      this.reply(origin, this.fallbackChat(text, L, lng));
+     }
+     return origin.replies || [];
+   }
+@@ -525,7 +617,7 @@ class Brain {
+         let out = ans.text;
+         if (ans.confidence < 0.6 && llm.ready()) {
+           try {
+-            out = await llm.converse(a.text, this.contextString(), this.kb.contextFor(a.text), lang(L));
++            out = await llm.converse(a.text, this.contextString(), this.kb.contextFor(a.text), lang(L), this.chatHistory.get(user) || [], { name: config.username });
+           } catch {
+             /* نبقى على جواب القاعدة */
+           }
+@@ -930,6 +1022,9 @@ class Brain {
+       learnedSkills: Object.entries(mem.data.learnedSkills).map(([k, v]) => ({ name: k, description: v.description, ok: v.ok, fail: v.fail })),
+       owners: config.owners,
+       chat: this.lastReply.slice(-10),
++      lastDeath: this.lastDeath,
++      mobility: this.mobility.stats,
++      memoryMB: Math.round(process.memoryUsage().heapUsed / 1048576),
+     };
+   }
+ }
+diff --git a/bot/src/config.js b/bot/src/config.js
+index fee7494..e6c00da 100644
+--- a/bot/src/config.js
++++ b/bot/src/config.js
+@@ -26,6 +26,7 @@ const defaults = {
+   language: env.BOT_LANG || 'ar',
+   autonomous: env.BOT_AUTONOMOUS === 'true', // اللعب الذاتي عند الفراغ
+   respondToAllChat: env.BOT_RESPOND_ALL === 'true', // الرد على أي رسالة دون ذكر اسمه
++  viewDistance: Number(env.BOT_VIEW_DISTANCE) || 6, // مسافة الرؤية بالشانكات (أقل = ذاكرة أقل)
+   chatPrefixes: ['!', 'bot', 'بوت', '@bot'],
+   api: {
+     port: Number(env.BOT_API_PORT) || 3001,
+diff --git a/bot/src/ctx.js b/bot/src/ctx.js
+index 7b874d7..00071f5 100644
+--- a/bot/src/ctx.js
++++ b/bot/src/ctx.js
+@@ -153,7 +153,13 @@ class Ctx {
+     let bd = maxDist;
+     for (const e of Object.values(this.bot.entities)) {
+       if (e === this.bot.entity || !e.position) continue;
+-      if (!pred(e)) continue;
++      let okPred = false;
++      try {
++        okPred = pred(e);
++      } catch {
++        okPred = false;
++      }
++      if (!okPred) continue;
+       const d = this.bot.entity.position.distanceTo(e.position);
+       if (d < bd) {
+         bd = d;
+@@ -181,7 +187,7 @@ class Ctx {
+       await this.check();
+       if (++attempts > 10) throw new SkillError('E_NO_PATH', 'تعذر الوصول بعد عدة محاولات');
+       if (Date.now() - started > timeout * 1.5) throw new SkillError('E_TIMEOUT', 'انتهى وقت الانتقال');
+-      this.stuckLevel = 0;
++      // ملاحظة: لا نصفّر stuckLevel هنا — كان هذا يمنع تصاعد حلول التحرر (القفز ← الحفر ← بناء عمود) فيبقى البوت عالقاً
+       let timer;
+       try {
+         await Promise.race([
+@@ -223,8 +229,8 @@ class Ctx {
+             await this.brain.monitor.unstuck(this, 2);
+             continue;
+           case 'Stuck':
++            if (this.stuckLevel >= 6) throw new SkillError('E_STUCK', 'عالق ولا أستطيع التحرر');
+             await this.brain.monitor.unstuck(this, this.stuckLevel);
+-            if (this.stuckLevel >= 5) throw new SkillError('E_STUCK', 'عالق ولا أستطيع التحرر');
+             continue;
+           case 'AbortError':
+             throw e;
+diff --git a/bot/src/deaths.js b/bot/src/deaths.js
+new file mode 100644
+index 0000000..e68d036
+--- /dev/null
++++ b/bot/src/deaths.js
+@@ -0,0 +1,220 @@
++'use strict';
++/**
++ * DeathTracker: يعرف «من/ما الذي قتل البوت».
++ * المصادر (بترتيب الموثوقية):
++ *   1) رسالة الموت التي يبثها السيرفر (مثل: "AIPlayer was slain by Zombie")
++ *   2) آخر ضرر تلقّاه البوت: من ضربه (entitySwingArm) أو أقرب وحش/سهم/لاعب
++ *   3) حالة البقاء (حمم/غرق/نار) أو السقوط
++ */
++const { MOBS } = require('./knowledge/mobs');
++
++const AR_CAUSE = {
++  fall: 'سقطت من مكان مرتفع',
++  lava: 'احترقت في الحمم',
++  fire: 'احترقت بالنار',
++  drown: 'غرقت في الماء',
++  starve: 'متّ من الجوع',
++  suffocate: 'اختنقت داخل بلوك',
++  explosion: 'انفجار',
++  cactus: 'شوك الصبار',
++  void: 'سقطت في الفراغ',
++  magic: 'سحر/جرعة',
++  wither: 'تأثير الويذر',
++  freeze: 'تجمّدت من البرد',
++  lightning: 'صاعقة',
++  unknown: 'سبب غير معروف',
++};
++
++// أنماط رسائل الموت الإنجليزية (بعد اسم اللاعب)
++const PATTERNS = [
++  [/^was (?:slain|killed|pummeled|squashed|impaled|skewered|stung|mauled|speared) (?:to death )?by (.+?)(?: using .+)?$/i, 'melee'],
++  [/^was shot by (.+?)(?: using .+)?$/i, 'ranged'],
++  [/^was fireballed by (.+?)(?: using .+)?$/i, 'ranged'],
++  [/^was blown up by (.+?)(?: using .+)?$/i, 'explosion'],
++  [/^was burned to a crisp whilst fighting (.+)$/i, 'fire'],
++  [/^walked into (?:fire|a cactus) whilst (?:trying to escape|fighting) (.+)$/i, 'fire'],
++  [/^was doomed to fall by (.+)$/i, 'fall'],
++  [/^was struck by lightning/i, 'lightning'],
++  [/^was killed by magic/i, 'magic'],
++  [/^tried to swim in lava/i, 'lava'],
++  [/^fell from a high place|^hit the ground too hard|^fell off|^fell out of the water|^was doomed to fall|^fell while climbing/i, 'fall'],
++  [/^fell out of the world|^didn't want to live in the same world/i, 'void'],
++  [/^drowned/i, 'drown'],
++  [/^starved to death/i, 'starve'],
++  [/^suffocated in a wall/i, 'suffocate'],
++  [/^burned to death|^went up in flames|^walked into fire/i, 'fire'],
++  [/^was pricked to death|^walked into a cactus/i, 'cactus'],
++  [/^blew up|^was blown up/i, 'explosion'],
++  [/^withered away/i, 'wither'],
++  [/^froze to death/i, 'freeze'],
++];
++
++function textOf(c) {
++  if (!c) return '';
++  if (typeof c === 'string') return c;
++  let out = c.text || '';
++  if (c.translate && !out) out = String(c.translate).split('.').pop();
++  for (const e of c.extra || []) out += textOf(e);
++  return out;
++}
++
++class DeathTracker {
++  constructor(brain) {
++    this.brain = brain;
++    this.bot = null;
++    this.swings = new Map(); // entity id -> time
++    this.lastHurt = null;
++    this.deathMsg = null;
++    this.handlers = [];
++  }
++
++  attach(bot) {
++    this.detach();
++    this.bot = bot;
++    const on = (ev, fn) => {
++      bot.on(ev, fn);
++      this.handlers.push([ev, fn]);
++    };
++    on('entitySwingArm', (e) => {
++      if (!e) return;
++      this.swings.set(e.id, Date.now());
++      if (this.swings.size > 200) {
++        const now = Date.now();
++        for (const [id, t] of this.swings) if (now - t > 5000) this.swings.delete(id);
++      }
++    });
++    on('entityHurt', (e) => {
++      if (e === bot.entity) this.recordHurt();
++    });
++    on('messagestr', (msg, _pos, json) => this.onMessage(msg, json));
++  }
++
++  detach() {
++    if (this.bot) for (const [ev, fn] of this.handlers) this.bot.removeListener(ev, fn);
++    this.handlers = [];
++    this.bot = null;
++  }
++
++  name(e) {
++    if (!e) return null;
++    if (e.type === 'player') return e.username || e.name;
++    return e.displayName || e.name || null;
++  }
++
++  arName(raw) {
++    if (!raw) return null;
++    const key = String(raw).toLowerCase().replace(/\s+/g, '_').replace(/^entity\.minecraft\./, '');
++    return MOBS[key]?.ar || raw;
++  }
++
++  recordHurt() {
++    const bot = this.bot;
++    if (!bot?.entity) return;
++    const me = bot.entity.position;
++    const now = Date.now();
++    let best = null;
++    let bestScore = Infinity;
++    for (const e of Object.values(bot.entities)) {
++      if (e === bot.entity || !e.position) continue;
++      const d = me.distanceTo(e.position);
++      if (d > 28) continue;
++      const nm = String(e.name || '').toLowerCase();
++      const prof = MOBS[nm];
++      const isPlayer = e.type === 'player';
++      const hostile = isPlayer || !!(prof && (prof.hostile || prof.tactic === 'avoid'));
++      if (!hostile) continue;
++      const swung = now - (this.swings.get(e.id) || 0) < 1000;
++      let score = d;
++      if (swung && d <= 6) score -= 20; // ضربني الآن
++      else if (prof?.tactic === 'ranged' && d <= 24) score -= 4;
++      else if (nm === 'creeper' && d <= 7) score -= 8;
++      else if (d > 8) continue;
++      if (score < bestScore) {
++        bestScore = score;
++        best = { e, d, swung, prof };
++      }
++    }
++    const h = { t: now, hp: bot.health, killer: null, kind: null, entityName: null };
++    if (best) {
++      h.entityName = this.name(best.e);
++      h.kind = best.e.type === 'player' ? 'player' : best.prof?.tactic === 'ranged' ? 'ranged' : best.e.name === 'creeper' ? 'explosion' : 'melee';
++      h.killer = h.entityName;
++      h.dist = Math.round(best.d * 10) / 10;
++    }
++    this.lastHurt = h;
++  }
++
++  onMessage(msg, json) {
++    const bot = this.bot;
++    if (!bot) return;
++    const me = bot.username;
++    let line = String(msg || '').trim();
++    if (!line) return;
++    const tr = json?.translate || json?.json?.translate;
++    if (tr && String(tr).startsWith('death.')) {
++      const w = json.with || json.json?.with || [];
++      if (textOf(w[0]) === me) {
++        const killer = w[1] ? textOf(w[1]) : null;
++        const kind = /attack\.(mob|player)/.test(tr) ? 'melee' : /arrow|trident|fireball|thrown/.test(tr) ? 'ranged' : /explosion/.test(tr) ? 'explosion' : /fall/.test(tr) ? 'fall' : /lava/.test(tr) ? 'lava' : /drown/.test(tr) ? 'drown' : /starve/.test(tr) ? 'starve' : /onFire|inFire/.test(tr) ? 'fire' : 'unknown';
++        this.deathMsg = { t: Date.now(), text: line, killer, kind };
++        return;
++      }
++    }
++    // نص إنجليزي صريح يبدأ باسم البوت
++    if (!line.toLowerCase().startsWith(me.toLowerCase() + ' ')) {
++      const m = line.match(/^(?:\[[^\]]*\]\s*)*(.+)$/);
++      line = m ? m[1] : line;
++      if (!line.toLowerCase().startsWith(me.toLowerCase() + ' ')) return;
++    }
++    const rest = line.slice(me.length).trim();
++    for (const [re, kind] of PATTERNS) {
++      const m = rest.match(re);
++      if (m) {
++        this.deathMsg = { t: Date.now(), text: line, killer: m[1] || null, kind };
++        return;
++      }
++    }
++  }
++
++  /** يُستدعى بعد حدث الموت بقليل ليجمع كل الأدلة */
++  explain() {
++    const now = Date.now();
++    const bot = this.bot;
++    const dm = this.deathMsg && now - this.deathMsg.t < 8000 ? this.deathMsg : null;
++    const hurt = this.lastHurt && now - this.lastHurt.t < 8000 ? this.lastHurt : null;
++    const surv = this.brain.survival;
++    let killer = null;
++    let kind = 'unknown';
++    let source = 'guess';
++    if (dm) {
++      killer = dm.killer || null;
++      kind = dm.kind;
++      source = 'server';
++      if (!killer && hurt?.killer && ['melee', 'ranged', 'explosion', 'unknown'].includes(kind)) {
++        killer = hurt.killer;
++        if (kind === 'unknown') kind = hurt.kind || kind;
++      }
++    } else if (hurt?.killer) {
++      killer = hurt.killer;
++      kind = hurt.kind;
++      source = 'damage';
++    } else if (surv?.mode === 'hazard' && surv.reason) {
++      kind = surv.reason === 'drown' ? 'drown' : surv.reason;
++      source = 'hazard';
++    } else if (bot?.entity && bot.entity.velocity.y < -0.8) {
++      kind = 'fall';
++    }
++    const killerAr = killer ? this.arName(killer) : null;
++    let ar;
++    if (killerAr && ['melee', 'ranged', 'player', 'unknown'].includes(kind)) ar = kind === 'ranged' ? `قتلني ${killerAr} بالسهام` : `قتلني ${killerAr}`;
++    else if (killerAr && kind === 'explosion') ar = `انفجر بي ${killerAr}`;
++    else if (killerAr) ar = `${AR_CAUSE[kind] || 'مت'} (بسبب ${killerAr})`;
++    else ar = AR_CAUSE[kind] || AR_CAUSE.unknown;
++    const res = { cause: ar, killer: killer || null, killerAr: killerAr || null, kind, source, raw: dm?.text || null, at: now, dist: hurt?.dist };
++    this.deathMsg = null;
++    this.lastHurt = null;
++    return res;
++  }
++}
++
++module.exports = { DeathTracker, AR_CAUSE };
+diff --git a/bot/src/llm.js b/bot/src/llm.js
+index 107925f..8aaeffc 100644
+--- a/bot/src/llm.js
++++ b/bot/src/llm.js
+@@ -184,7 +184,7 @@ function extractJson(text) {
+   return null;
+ }
+ 
+-async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxTokens = 600 } = {}) {
++async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxTokens = 600, extra = {} } = {}) {
+   if (!config.llm.enabled || !state.available || !state.installed) throw new Error('llm_unavailable');
+   const started = Date.now();
+   const res = await http(
+@@ -194,7 +194,7 @@ async function chat(messages, { json = false, temperature = 0.2, timeoutMs, maxT
+       messages,
+       stream: false,
+       ...(json ? { format: 'json' } : {}),
+-      options: { temperature, num_ctx: 4096, num_predict: maxTokens },
++      options: { temperature, num_ctx: 4096, num_predict: maxTokens, ...extra },
+       keep_alive: '30m',
+     },
+     timeoutMs || config.llm.timeoutMs,
+@@ -239,10 +239,51 @@ async function replan(task, error, context, catalog) {
+   return { reply: j.reply || '', actions: Array.isArray(j.actions) ? j.actions.slice(0, 8) : [] };
+ }
+ 
+-async function converse(text, context, kbContext = '', lang = 'ar') {
+-  const sys = `You are a friendly Minecraft Java Edition expert bot playing on a server. Answer briefly (max 2 short sentences, under 220 characters) in ${lang === 'ar' ? 'Arabic' : 'the user language'}. Be accurate about Minecraft facts; if unsure say so.`;
+-  const user = `Context: ${context}\n${kbContext ? `Knowledge: ${kbContext}\n` : ''}Message: ${text}`;
+-  return (await chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { temperature: 0.5, maxTokens: 160 })).trim();
++const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
++
++/** ينظف رد النموذج: يزيل الماركداون/البادئات ويقصّه لحجم رسالة ماين كرافت */
++function cleanReply(t) {
++  let out = String(t || '')
++    .replace(/```[\s\S]*?```/g, ' ')
++    .replace(/^\s*(assistant|bot|ai|المساعد|البوت)\s*[:：]\s*/i, '')
++    .replace(/[*_#`>]+/g, '')
++    .replace(/\s+/g, ' ')
++    .trim();
++  if (/^".*"$/.test(out)) out = out.slice(1, -1);
++  if (out.length > 230) {
++    const cut = out.slice(0, 230);
++    const i = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('؟'), cut.lastIndexOf('!'), cut.lastIndexOf('،'));
++    out = i > 80 ? cut.slice(0, i + 1) : cut + '…';
++  }
++  return out;
++}
++
++/**
++ * محادثة طبيعية. history = [{role:'user'|'assistant', content}] آخر الرسائل مع هذا اللاعب.
++ * يمنع الانحراف للصينية، ويعيد المحاولة مرة بتعليمات أشد إن خرج الرد معطوباً.
++ */
++async function converse(text, context, kbContext = '', lang = 'ar', history = [], persona = {}) {
++  const name = persona.name || 'AIPlayer';
++  const langRule = lang === 'ar'
++    ? 'Reply ONLY in Arabic (simple, friendly, you may use light Egyptian/Gulf dialect like the user). Never use Chinese/Japanese/English words except Minecraft item names.'
++    : "Reply in the user's language (English unless they write otherwise).";
++  const sys = `You are "${name}", a smart, friendly AI player living inside a Minecraft Java Edition server. You can mine, craft, fight, explore and chat with players.
++${langRule}
++Style: natural and short — 1 or 2 sentences, under 200 characters, no lists, no markdown, no emojis spam (max one). Talk like a teammate, not like a manual.
++Be honest: if you don't know a Minecraft fact, say so briefly. If the player asks you to DO something, say you will and what first.
++Your current state (use it when relevant): ${context}`;
++  const msgs = [{ role: 'system', content: sys }];
++  if (kbContext) msgs.push({ role: 'system', content: `Minecraft facts that may help: ${kbContext}` });
++  for (const h of history.slice(-8)) msgs.push(h);
++  msgs.push({ role: 'user', content: text });
++  const run = async (temperature, strict) => {
++    const m = strict ? [...msgs.slice(0, 1), { role: 'system', content: `IMPORTANT: ${langRule} Keep it under 2 short sentences.` }, ...msgs.slice(1)] : msgs;
++    return cleanReply(await chat(m, { temperature, maxTokens: 130, timeoutMs: 60000, extra: { repeat_penalty: 1.12, top_p: 0.9 } }));
++  };
++  let out = await run(0.55, false);
++  if (!out || (lang === 'ar' && (CJK.test(out) || !/[\u0600-\u06FF]/.test(out))) || CJK.test(out)) out = await run(0.3, true);
++  if (!out || CJK.test(out)) throw new Error('llm_bad_reply');
++  return out;
+ }
+ 
+ async function writeSkill(description, apiDoc) {
+diff --git a/bot/src/mobility.js b/bot/src/mobility.js
+new file mode 100644
+index 0000000..c910415
+--- /dev/null
++++ b/bot/src/mobility.js
+@@ -0,0 +1,221 @@
++'use strict';
++/**
++ * Mobility: طبقة حركة منخفضة المستوى تعمل مع كل «physicsTick» بشكل مستقل عن مخطط المسار.
++ * تحل مشاكل:
++ *   • التعلّق أمام بلوك دون أن يقفز  → قفز تلقائي عند الاصطدام الأفقي (حتى لو المسار لم يطلب)
++ *   • الغرق / عدم معرفة السباحة       → سباحة للأعلى + التوجه لأقرب يابسة
++ *   • الحفرة العميقة                   → بناء عمود (pillar) أو حفر درج للخروج
++ *   • القفز فوق فجوة (باركور) عند الحاجة
++ */
++const { Vec3 } = require('vec3');
++const { goals } = require('mineflayer-pathfinder');
++
++const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
++const PILLAR_BLOCKS = ['cobblestone', 'dirt', 'stone', 'netherrack', 'cobbled_deepslate', 'oak_planks', 'andesite', 'diorite', 'granite', 'sand', 'gravel'];
++
++class Mobility {
++  constructor(brain) {
++    this.brain = brain;
++    this.bot = null;
++    this._tick = null;
++    this.jumpTicks = 0;
++    this.inWaterSince = 0;
++    this.escaping = false;
++    this.lastEscape = 0;
++    this.pillaring = false;
++    this.stats = { autoJumps: 0, swims: 0, escapes: 0, pillars: 0, gapJumps: 0 };
++  }
++
++  attach(bot) {
++    this.detach();
++    this.bot = bot;
++    this._tick = () => {
++      try {
++        this.onTick();
++      } catch (e) {
++        this.brain.log.debug(`mobility: ${e.message}`);
++      }
++    };
++    bot.on('physicsTick', this._tick);
++  }
++
++  detach() {
++    if (this.bot && this._tick) this.bot.removeListener('physicsTick', this._tick);
++    this.bot = null;
++    this._tick = null;
++    this.escaping = false;
++    this.pillaring = false;
++  }
++
++  // ----------------------------------------------------------------- مساعدات
++  solid(b) {
++    return !!b && b.boundingBox === 'block';
++  }
++  liquid(b) {
++    return !!b && (b.name === 'water' || b.name === 'lava' || b.name === 'flowing_water' || b.name === 'flowing_lava' || b.name === 'bubble_column');
++  }
++  free(b) {
++    return !b || b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air' || (b.boundingBox === 'empty' && !this.liquid(b));
++  }
++  forwardVec(bot) {
++    const yaw = bot.entity.yaw;
++    return new Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
++  }
++
++  // ----------------------------------------------------------------- كل تكّة فيزياء
++  onTick() {
++    const bot = this.bot;
++    const e = bot?.entity;
++    if (!bot || !e || !this.brain.connected) return;
++    this.handleWater(bot, e);
++    this.handleAutoJump(bot, e);
++    if (this.jumpTicks > 0) {
++      this.jumpTicks--;
++      if (this.jumpTicks === 0 && !e.isInWater && !e.isInLava) bot.setControlState('jump', false);
++    }
++  }
++
++  /** سباحة: ابقَ طافياً وتوجّه لليابسة */
++  handleWater(bot, e) {
++    const inWater = !!e.isInWater || this.liquid(bot.blockAt(e.position));
++    if (!inWater) {
++      if (this.inWaterSince) {
++        this.inWaterSince = 0;
++        if (this.jumpTicks === 0) bot.setControlState('jump', false);
++      }
++      return;
++    }
++    const now = Date.now();
++    if (!this.inWaterSince) this.inWaterSince = now;
++    const head = bot.blockAt(e.position.offset(0, 1.62, 0));
++    const headUnder = this.liquid(head);
++    const wantsDive = this.brain.currentCtx?.allowDive;
++    // «قفز» داخل الماء = اسبح للأعلى (يمنع الغرق ويُبقي البوت طافياً)
++    if (!wantsDive && (headUnder || now - this.inWaterSince > 700)) {
++      bot.setControlState('jump', true);
++      this.stats.swims++;
++    }
++    // لا يتحرك المسار؟ اسبح نحو أقرب شاطئ
++    const idle = !bot.pathfinder?.isMoving?.();
++    if (idle && now - this.inWaterSince > 2500 && !this.escaping && now - this.lastEscape > 4000) {
++      this.escapeLiquid(bot).catch(() => {});
++    }
++  }
++
++  async escapeLiquid(bot) {
++    this.escaping = true;
++    this.lastEscape = Date.now();
++    this.stats.escapes++;
++    try {
++      const shore = bot
++        .findBlocks({ matching: (b) => this.solid(b) && !this.liquid(b), maxDistance: 16, count: 60 })
++        .find((p) => this.free(bot.blockAt(p.offset(0, 1, 0))) && this.free(bot.blockAt(p.offset(0, 2, 0))));
++      if (shore) {
++        this.brain.log.event(`🏊 أسبح نحو اليابسة ${shore}`);
++        bot.pathfinder.setGoal(new goals.GoalNear(shore.x, shore.y + 1, shore.z, 1));
++        for (let i = 0; i < 80 && bot.entity?.isInWater; i++) await sleepMs(250);
++        if (!this.brain.current) bot.pathfinder.setGoal(null);
++      } else {
++        bot.look(Math.random() * Math.PI * 2, 0, true);
++        bot.setControlState('forward', true);
++        bot.setControlState('sprint', true);
++        await sleepMs(2500);
++        bot.setControlState('forward', false);
++        bot.setControlState('sprint', false);
++      }
++    } finally {
++      this.escaping = false;
++    }
++  }
++
++  /** قفز تلقائي عند الاصطدام ببلوك أمامي يمكن تخطيه */
++  handleAutoJump(bot, e) {
++    if (!e.onGround || this.jumpTicks > 0) return;
++    if (!(bot.controlState.forward || bot.pathfinder?.isMoving?.())) return;
++    if (!e.isCollidedHorizontally) return;
++    const f = this.forwardVec(bot);
++    const feet = e.position.floored();
++    const ahead = feet.offset(Math.round(f.x), 0, Math.round(f.z));
++    const b0 = bot.blockAt(ahead);
++    const b1 = bot.blockAt(ahead.offset(0, 1, 0));
++    const b2 = bot.blockAt(ahead.offset(0, 2, 0));
++    const roof = bot.blockAt(feet.offset(0, 2, 0));
++    if (this.solid(b0) && this.free(b1) && this.free(b2) && this.free(roof)) {
++      bot.setControlState('jump', true);
++      this.jumpTicks = 6;
++      this.stats.autoJumps++;
++    }
++  }
++
++  // ----------------------------------------------------------------- مهارات حركة صريحة
++  /** قفزة باركور سريعة للأمام (لعبور فجوة بعرض 1-3 بلوكات) */
++  async gapJump(ctx) {
++    const bot = ctx.bot;
++    bot.setControlState('sprint', true);
++    bot.setControlState('forward', true);
++    await sleepMs(150);
++    bot.setControlState('jump', true);
++    this.stats.gapJumps++;
++    await sleepMs(600);
++    bot.clearControlStates();
++  }
++
++  /** خروج من حفرة/مكان مغلق: عمود بلوكات إن وُجدت، وإلا درج حفر */
++  async climbOut(ctx) {
++    const bot = ctx.bot;
++    if (this.pillaring) return false;
++    this.pillaring = true;
++    try {
++      const startY = Math.floor(bot.entity.position.y);
++      const pick = bot.inventory.items().find((it) => /_pickaxe$/.test(it.name));
++      const blk = bot.inventory.items().find((it) => PILLAR_BLOCKS.includes(it.name));
++      if (blk) {
++        for (let i = 0; i < 6; i++) {
++          await ctx.check();
++          const here = bot.entity.position.floored();
++          const roof = bot.blockAt(here.offset(0, 2, 0));
++          if (roof && this.solid(roof) && roof.diggable) {
++            if (pick) await bot.equip(pick, 'hand').catch(() => {});
++            await bot.dig(roof, true).catch(() => {});
++          }
++          await bot.equip(blk, 'hand').catch(() => {});
++          const under0 = bot.blockAt(here.offset(0, -1, 0));
++          bot.setControlState('jump', true);
++          await sleepMs(280);
++          try {
++            if (under0 && this.solid(under0)) await bot.placeBlock(under0, new Vec3(0, 1, 0));
++          } catch {
++            /* تجاهل */
++          }
++          bot.setControlState('jump', false);
++          await sleepMs(200);
++          this.stats.pillars++;
++          if (bot.entity.position.y - startY >= 3) break;
++        }
++        if (bot.entity.position.y - startY >= 1) return true;
++      }
++      if (pick) await bot.equip(pick, 'hand').catch(() => {});
++      const f = this.forwardVec(bot);
++      for (let i = 0; i < 6; i++) {
++        await ctx.check();
++        const base = bot.entity.position.floored();
++        const step = base.offset(Math.round(f.x), 0, Math.round(f.z));
++        for (const dy of [2, 1, 0]) {
++          const b = bot.blockAt(step.offset(0, dy, 0));
++          if (b && this.solid(b) && b.diggable) await bot.dig(b, true).catch(() => {});
++        }
++        bot.setControlState('forward', true);
++        bot.setControlState('jump', true);
++        await sleepMs(450);
++        bot.clearControlStates();
++        if (bot.entity.position.y - startY >= 2) return true;
++      }
++      return bot.entity.position.y - startY >= 1;
++    } finally {
++      bot.clearControlStates();
++      this.pillaring = false;
++    }
++  }
++}
++
++module.exports = { Mobility };
+diff --git a/bot/src/monitor.js b/bot/src/monitor.js
+index a244f9b..998dfa6 100644
+--- a/bot/src/monitor.js
++++ b/bot/src/monitor.js
+@@ -49,10 +49,10 @@ class Monitor {
+     // ---- تعثر أثناء التنقل
+     const pf = b.bot.pathfinder;
+     const moving = pf.isMoving?.() && !pf.isMining?.() && !pf.isBuilding?.();
+-    if (moving && this.samples.length >= 7) {
+-      const old = this.samples[this.samples.length - 7];
++    if (moving && this.samples.length >= 5) {
++      const old = this.samples[this.samples.length - 5];
+       const moved = old.pos.distanceTo(pos);
+-      if (moved < 0.7 && now - old.t >= 6000) {
++      if (moved < 0.6 && now - old.t >= 4000) {
+         ctx.stuckLevel = (ctx.stuckLevel || 0) + 1;
+         this.stuckEvents++;
+         b.log.warn(`⚠️ أنا عالق (مستوى ${ctx.stuckLevel}) — أحاول التحرر`);
+@@ -78,36 +78,58 @@ class Monitor {
+     mem.addLesson('stuck', `تعثرت قرب ${Math.floor(bot.entity.position.x)},${Math.floor(bot.entity.position.y)},${Math.floor(bot.entity.position.z)} (مستوى ${level})`);
+     try {
+       bot.pathfinder.stop();
++      const mob = this.brain.mobility;
+       switch (Math.min(level, 5)) {
+         case 0:
+-        case 1:
+-        case 2: {
++        case 1: {
++          // قفزة بسيطة مع خطوة جانبية لتجاوز حافة/بلوك
+           bot.setControlState('jump', true);
+-          bot.setControlState(['left', 'right', 'back'][Math.floor(Math.random() * 3)], true);
+-          await sleepMs(500);
++          bot.setControlState('forward', true);
++          bot.setControlState(['left', 'right'][Math.floor(Math.random() * 2)], true);
++          await sleepMs(600);
++          break;
++        }
++        case 2: {
++          // قفزة ركض (باركور) باتجاه الهدف إن وُجد وإلا للأمام
++          const g = bot.pathfinder.goal;
++          if (g && typeof g.x === 'number' && typeof g.z === 'number') await bot.lookAt(new Vec3(g.x + 0.5, bot.entity.position.y + 1.6, g.z + 0.5), true).catch(() => {});
++          if (mob) await mob.gapJump(ctx);
++          else {
++            bot.setControlState('sprint', true);
++            bot.setControlState('forward', true);
++            bot.setControlState('jump', true);
++            await sleepMs(700);
++          }
+           break;
+         }
+         case 3: {
+-          // اكسر ما أمامك
++          // اكسر ما أمامك (بلوكان: القدمين والرأس)
+           const dir = new Vec3(-Math.sin(bot.entity.yaw), 0, -Math.cos(bot.entity.yaw));
+           const base = bot.entity.position.floored();
+           for (const dy of [1, 0]) {
+             const b = bot.blockAt(base.offset(Math.round(dir.x), dy, Math.round(dir.z)));
+             if (b && b.diggable && b.boundingBox === 'block') await bot.dig(b, true).catch(() => {});
+           }
++          bot.setControlState('forward', true);
++          bot.setControlState('jump', true);
++          await sleepMs(500);
+           break;
+         }
+         case 4: {
+-          // ارفع نفسك ببلوك أو انتقل لموضع عشوائي قريب
++          // اخرج من الحفرة: عمود بلوكات أو درج حفر
++          bot.clearControlStates();
++          if (mob) await mob.climbOut(ctx).catch(() => {});
++          break;
++        }
++        default: {
++          // آخر الحلول: اتجاه عشوائي بالكامل
+           bot.look(Math.random() * Math.PI * 2, 0, true);
+           bot.setControlState('forward', true);
+           bot.setControlState('sprint', true);
+           bot.setControlState('jump', true);
+-          await sleepMs(900);
++          await sleepMs(1200);
+           break;
+         }
+-        default:
+-          break;
+       }
+     } finally {
+       bot.clearControlStates();
+diff --git a/bot/src/server.js b/bot/src/server.js
+index 4dad7d0..e72cba4 100644
+--- a/bot/src/server.js
++++ b/bot/src/server.js
+@@ -4,6 +4,8 @@
+  * إن ضبطت BOT_API_TOKEN يلزم إرساله في Authorization: Bearer <token> أو x-token.
+  */
+ const http = require('http');
++const fs = require('fs');
++const path = require('path');
+ const { config, update: updateConfig, publicView } = require('./config');
+ const log = require('./logger');
+ const llm = require('./llm');
+@@ -47,7 +49,17 @@ function startServer(brain) {
+     };
+     if (req.method === 'OPTIONS') return send(204, {});
+     const p = url.pathname.replace(/\/+$/, '') || '/';
+-    if (p === '/api/health' || p === '/') return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
++    if (p === '/api/health') return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
++    // صفحة لوحة التحكم المدمجة (ثابتة، لا تحوي أسراراً؛ الرمز يُرسل من المتصفح مع كل طلب API)
++    if (p === '/' || p === '/index.html') {
++      try {
++        const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'));
++        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
++        return res.end(html);
++      } catch {
++        return send(200, { ok: true, service: 'minecraft-ai-bot', online: brain.connected });
++      }
++    }
+ 
+     if (config.api.token) {
+       const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-token'] || url.searchParams.get('token');
+diff --git a/bot/src/skills/acquire.js b/bot/src/skills/acquire.js
+index 671ff76..e75f3aa 100644
+--- a/bot/src/skills/acquire.js
++++ b/bot/src/skills/acquire.js
+@@ -63,7 +63,13 @@ function enumerateOptions(ctx, item) {
+   const kb = ctx.kb;
+   const inv = ctx.inv();
+   const opts = [];
++  const path = ctx._path || [];
+   for (const r of kb.recipesFor(item)) {
++    const ingNames = Object.keys(r.ingredients);
++    // ✂️ منع الحلقات: لا نستعمل وصفة مكوّناتها هي نفس العنصر أو شيء نمرّ به حالياً في سلسلة المتطلبات
++    if (ingNames.some((ing) => ing === item || path.includes(ing))) continue;
++    // ✂️ وصفات «فك الضغط» (كتلة نحاس → 9 سبائك) تسبب دوراناً لا نهاية له؛ نحصل على الخام ونصهره بدلاً من ذلك
++    if (ingNames.length === 1 && /_block$/.test(ingNames[0]) && r.yields >= 4 && !/^(hay_block)$/.test(ingNames[0])) continue;
+     let c = 1 + (r.table ? 0.5 : 0);
+     let feasible = true;
+     for (const [ing, k] of Object.entries(r.ingredients)) {
+@@ -143,8 +149,12 @@ async function acquire(ctx, { item, count = 1 }) {
+   const kb = ctx.kb;
+   if (!item || !kb.item(item)) throw new SkillError('E_UNKNOWN_ITEM', `عنصر غير معروف: ${item}`);
+   ctx._depth = (ctx._depth || 0) + 1;
++  ctx._path = ctx._path || [];
++  const cyc = ctx._path.includes(item);
++  ctx._path.push(item);
+   try {
+-    if (ctx._depth > 16) throw new SkillError('E_CYCLE', 'تسلسل متطلبات أعمق من اللازم');
++    if (cyc) throw new SkillError('E_CYCLE', `حلقة متطلبات: ${ctx._path.join(' ← ')}`);
++    if (ctx._depth > 12) throw new SkillError('E_CYCLE', 'تسلسل متطلبات أعمق من اللازم');
+     await ctx.check();
+     if (countOf(ctx, item) >= count) return countOf(ctx, item);
+ 
+@@ -172,11 +182,13 @@ async function acquire(ctx, { item, count = 1 }) {
+         ctx.mem.addLesson('acquire', `${item} via ${opt.type} failed: ${e.code || e.message}`);
+         // أخطاء لا ينفع معها تغيير الطريقة
+         if (['E_INV_FULL', 'E_STUCK'].includes(e.code)) throw e;
++        if (e.code === 'E_CYCLE' && ctx._depth > 1) throw e; // حلقة في العمق: ارجع فوراً بدل تجربة بدائل لا فائدة منها
+       }
+     }
+     throw lastErr || new SkillError('E_UNOBTAINABLE', `تعذر الحصول على ${item}`);
+   } finally {
+     ctx._depth--;
++    ctx._path.pop();
+   }
+ }
+ 
+diff --git a/bot/src/skills/gather.js b/bot/src/skills/gather.js
+index 069bfca..df19bf0 100644
+--- a/bot/src/skills/gather.js
++++ b/bot/src/skills/gather.js
+@@ -7,29 +7,43 @@ const gear = require('./gear');
+ 
+ const lazy = (m) => require(m);
+ 
++// ملاحظة: لا نستخدم entity.objectType أبداً — هو getter مهجور يطبع console.trace مع كل استدعاء
++// (وكان يغرق السجل ويستهلك المعالج/الذاكرة). نكتفي بـ name/displayName/entityType.
+ function isItemEntity(e) {
+-  return e && (e.name === 'item' || e.displayName === 'Item' || e.objectType === 'Item');
++  if (!e) return false;
++  return e.name === 'item' || e.name === 'item_entity' || e.displayName === 'Item' || e.displayName === 'Dropped Item';
+ }
+ 
+-/** يلتقط الأغراض الساقطة القريبة */
++/** يلتقط الأغراض الساقطة القريبة (مع تذكّر ما عجز عن الوصول إليه كي لا يدور في حلقة) */
++const unreachableItems = new Map(); // entity id -> until
+ async function pickupDrops(ctx, center = null, radius = 7, maxItems = 8) {
+   const bot = ctx.bot;
+   const c = center || bot.entity.position;
+   let picked = 0;
++  const now0 = Date.now();
++  for (const [id, until] of unreachableItems) if (until < now0) unreachableItems.delete(id);
++  const tried = new Set();
+   for (let i = 0; i < maxItems; i++) {
+     await ctx.check();
+-    const e = ctx.nearestEntity((x) => isItemEntity(x) && x.position.distanceTo(c) <= radius && ctx.dist(x.position) <= radius + 3, radius + 3);
++    const e = ctx.nearestEntity(
++      (x) => isItemEntity(x) && !tried.has(x.id) && !unreachableItems.has(x.id) && x.position.distanceTo(c) <= radius && ctx.dist(x.position) <= radius + 3,
++      radius + 3,
++    );
+     if (!e) break;
++    tried.add(e.id);
+     const p = e.position;
+-    // لا نلتقط من الحمم/الماء العميق
++    // لا نلتقط من الحمم
+     const under = bot.blockAt(p.offset(0, -0.5, 0));
+     if (under && ctx.isLava(under)) {
+-      break;
++      unreachableItems.set(e.id, Date.now() + 120000);
++      continue;
+     }
+     try {
+-      await ctx.goto(new goals.GoalNear(p.x, p.y, p.z, 0.8), { timeout: 8000, tolerateNoPath: true });
++      const ok = await ctx.goto(new goals.GoalNear(p.x, p.y, p.z, 0.8), { timeout: 8000, tolerateNoPath: true });
++      if (ok === false) unreachableItems.set(e.id, Date.now() + 60000);
+     } catch (err) {
+       if (err instanceof AbortError) throw err;
++      unreachableItems.set(e.id, Date.now() + 60000);
+     }
+     await sleepMs(250);
+     picked++;
+diff --git a/bot/supervisor.js b/bot/supervisor.js
+new file mode 100644
+index 0000000..19a9e31
+--- /dev/null
++++ b/bot/supervisor.js
+@@ -0,0 +1,44 @@
++'use strict';
++/**
++ * مشرف التشغيل: يشغّل البوت ويعيد تشغيله تلقائياً إن انهار أو استهلك ذاكرة كثيرة،
++ * حتى انتهاء المدة (BOT_RUN_MINUTES) أو وصول إشارة إيقاف. مناسب جداً لـ GitHub Actions.
++ */
++const { spawn } = require('child_process');
++const path = require('path');
++
++const minutes = Number(process.env.BOT_RUN_MINUTES) || 0;
++const deadline = minutes ? Date.now() + minutes * 60e3 : Infinity;
++const heapMb = Number(process.env.BOT_HEAP_MB) || 3072;
++let child = null;
++let stopping = false;
++let restarts = 0;
++
++function start() {
++  if (stopping || Date.now() >= deadline) return process.exit(0);
++  const args = [`--max-old-space-size=${heapMb}`, path.join(__dirname, 'index.js')];
++  console.log(`[supervisor] ▶️ تشغيل البوت (محاولة ${++restarts})`);
++  const t0 = Date.now();
++  child = spawn(process.execPath, args, { stdio: 'inherit', env: process.env });
++  child.on('exit', (code, sig) => {
++    child = null;
++    if (stopping) return process.exit(0);
++    const ranFor = Date.now() - t0;
++    console.log(`[supervisor] البوت توقف (code=${code} sig=${sig}) بعد ${Math.round(ranFor / 1000)}ث`);
++    // انهيار سريع متكرر → تأخير أطول لتجنب الحلقة السريعة
++    const delay = ranFor < 20000 ? Math.min(30000, 2000 * restarts) : 2000;
++    setTimeout(start, delay);
++  });
++}
++
++const stop = (sig) => {
++  stopping = true;
++  if (child) child.kill(sig);
++  else process.exit(0);
++  setTimeout(() => process.exit(0), 8000).unref();
++};
++process.on('SIGINT', () => stop('SIGINT'));
++process.on('SIGTERM', () => stop('SIGTERM'));
++if (Number.isFinite(deadline)) {
++  setTimeout(() => stop('SIGTERM'), Math.max(1000, deadline - Date.now())).unref?.();
++}
++start();
+diff --git a/bot/web/index.html b/bot/web/index.html
+new file mode 100644
+index 0000000..d11a68a
+--- /dev/null
++++ b/bot/web/index.html
+@@ -0,0 +1,128 @@
++<!doctype html>
++<html lang="ar" dir="rtl">
++<head>
++<meta charset="utf-8" />
++<meta name="viewport" content="width=device-width, initial-scale=1" />
++<title>🤖 لوحة تحكم بوت ماين كرافت</title>
++<style>
++  :root{--bg:#0b1020;--card:#141b34;--line:#243056;--txt:#e8ecff;--mut:#8b97c9;--ok:#34d399;--bad:#f87171;--warn:#fbbf24;--acc:#6366f1}
++  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
++  header{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);background:#0e1530;position:sticky;top:0;z-index:5}
++  h1{font-size:18px;margin:0} .pill{padding:3px 10px;border-radius:99px;font-size:12px;background:#1d2750}
++  .on{background:#0f3d2e;color:var(--ok)} .off{background:#3d1717;color:var(--bad)} .mid{background:#3d330f;color:var(--warn)}
++  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;padding:14px;max-width:1300px;margin:auto}
++  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
++  .card h2{margin:0 0 10px;font-size:14px;color:var(--mut);font-weight:600}
++  .row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;font-size:14px;border-bottom:1px dashed #1f294d} .row:last-child{border:0}
++  .bar{height:9px;border-radius:9px;background:#0b1020;overflow:hidden;margin:3px 0 8px} .bar>i{display:block;height:100%}
++  #logs{height:340px;overflow:auto;background:#080c1a;border-radius:10px;padding:8px;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;direction:rtl;text-align:right}
++  .l-warn{color:var(--warn)} .l-error{color:var(--bad)} .l-chat{color:#7dd3fc} .l-event{color:#a5b4fc} .l-info{color:#cbd5e1}
++  input,button,select{font:inherit;color:var(--txt);background:#0b1020;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
++  button{cursor:pointer;background:var(--acc);border:0} button.sec{background:#1d2750} button.red{background:#b91c1c}
++  button:hover{filter:brightness(1.15)} .grid{display:flex;flex-wrap:wrap;gap:8px}
++  .cmd{display:flex;gap:8px} .cmd input{flex:1}
++  .inv{display:flex;flex-wrap:wrap;gap:6px} .inv span{background:#0b1020;border:1px solid var(--line);padding:3px 8px;border-radius:8px;font-size:12px}
++  .wide{grid-column:1/-1} small{color:var(--mut)}
++  #tokbox{display:none;padding:14px;max-width:420px;margin:30px auto}
++</style>
++</head>
++<body>
++<header>
++  <h1>🤖 بوت ماين كرافت <small id="ver"></small></h1>
++  <div class="grid"><span id="st" class="pill off">غير متصل</span><span id="llm" class="pill">AI: …</span><span id="mem" class="pill">RAM</span></div>
++</header>
++
++<div id="tokbox" class="card">
++  <h2>🔐 أدخل رمز الدخول (token)</h2>
++  <div class="cmd"><input id="tok" placeholder="token" /><button onclick="saveTok()">دخول</button></div>
++</div>
++
++<main id="app">
++  <section class="card wide">
++    <h2>💬 تحدث مع البوت / أعطه أمراً</h2>
++    <div class="cmd"><input id="cmd" placeholder="مثال: اجمع 10 خشب • اتبعني • مين قتلك؟ • كيف أصنع معول حديد؟" onkeydown="if(event.key==='Enter')send()" /><button onclick="send()">إرسال</button></div>
++    <div id="replies" style="margin-top:10px;font-size:14px"></div>
++    <div class="grid" style="margin-top:10px">
++      <button class="sec" onclick="q('العب بنفسك')">🎮 لعب ذاتي</button>
++      <button class="sec" onclick="q('قف')">🛑 قف</button>
++      <button class="sec" onclick="q('اتبعني')">👣 اتبعني</button>
++      <button class="sec" onclick="q('تعال')">📍 تعال</button>
++      <button class="sec" onclick="q('حالتك')">❤️ حالتك</button>
++      <button class="sec" onclick="q('تقريرك')">📊 تقرير</button>
++      <button class="sec" onclick="q('مين قتلك')">💀 مين قتلك؟</button>
++      <button class="red" onclick="post('/api/stop')">⛔ إيقاف فوري</button>
++    </div>
++  </section>
++
++  <section class="card"><h2>❤️ الحالة</h2><div id="vit"></div></section>
++  <section class="card"><h2>📋 المهمة والبقاء</h2><div id="task"></div></section>
++  <section class="card"><h2>💀 آخر موت</h2><div id="death"></div></section>
++  <section class="card"><h2>🎒 الحقيبة</h2><div id="inv" class="inv"></div></section>
++
++  <section class="card wide"><h2>📜 السجل المباشر</h2><div id="logs"></div></section>
++
++  <section class="card wide">
++    <h2>🔌 الاتصال بالسيرفر</h2>
++    <div class="grid">
++      <input id="h" placeholder="عنوان السيرفر" /><input id="p" placeholder="المنفذ" size="6" /><input id="u" placeholder="اسم البوت" />
++      <button onclick="connect()">اتصال</button><button class="sec" onclick="post('/api/disconnect')">قطع</button>
++    </div>
++  </section>
++</main>
++
++<script>
++const $ = (id) => document.getElementById(id);
++const url = new URL(location.href);
++if (url.searchParams.get('token')) { localStorage.setItem('bot_token', url.searchParams.get('token')); history.replaceState({}, '', location.pathname); }
++let TOKEN = localStorage.getItem('bot_token') || '';
++let lastLog = 0;
++function saveTok(){ TOKEN = $('tok').value.trim(); localStorage.setItem('bot_token', TOKEN); location.reload(); }
++async function api(path, body){
++  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'content-type':'application/json', 'x-token': TOKEN }, body: body ? JSON.stringify(body) : undefined });
++  if (r.status === 401) { $('tokbox').style.display='block'; $('app').style.display='none'; throw new Error('unauthorized'); }
++  return r.json();
++}
++const post = (p, b={}) => api(p, b);
++const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
++function bar(v, max, color){ return `<div class="bar"><i style="width:${Math.max(0,Math.min(100,v/max*100))}%;background:${color}"></i></div>`; }
++async function send(){ const t = $('cmd').value.trim(); if(!t) return; $('cmd').value=''; q(t); }
++async function q(text){
++  $('replies').innerHTML = '<small>⏳ البوت يفكر…</small>';
++  try { const r = await post('/api/command', { text, user: 'web' }); $('replies').innerHTML = (r.replies||[]).map(x=>`<div>🤖 ${esc(x)}</div>`).join('') || '<small>تم ✅</small>'; } catch(e){ $('replies').textContent = '❌ ' + e.message; }
++}
++async function connect(){ await post('/api/connect', { host: $('h').value, port: $('p').value, username: $('u').value }); }
++async function tick(){
++  try {
++    const s = await api('/api/state');
++    const st = $('st'); st.textContent = s.connected ? 'متصل 🟢' : (s.status === 'connecting' ? 'جارٍ الاتصال…' : 'غير متصل'); st.className = 'pill ' + (s.connected ? 'on' : s.status === 'connecting' ? 'mid' : 'off');
++    const l = s.llm||{}; $('llm').textContent = 'AI: ' + (l.pulling ? `تنزيل ${l.pulling.percent||0}%` : l.available && l.installed ? (l.warmed ? 'جاهز ✅' : 'يسخن…') : 'غير جاهز'); $('llm').className = 'pill ' + (l.available && l.installed ? 'on' : 'mid');
++    $('mem').textContent = 'RAM ' + (s.memoryMB ?? '?') + 'MB';
++    if (!$('h').value && s.server) { $('h').value = s.server.host; $('p').value = s.server.port; $('u').value = s.server.username; }
++    const v = s.vitals;
++    $('vit').innerHTML = v ? `الصحة ${Math.round(v.health)}/20${bar(v.health,20,'#ef4444')}الجوع ${v.food}/20${bar(v.food,20,'#f59e0b')}
++      <div class="row"><span>📍 الموقع</span><b>${s.position?`${s.position.x}, ${s.position.y}, ${s.position.z}`:'-'}</b></div>
++      <div class="row"><span>🌍 البعد</span><b>${esc(s.dimension)}</b></div>
++      <div class="row"><span>👥 لاعبون</span><b>${esc((s.players||[]).join('، ')||'—')}</b></div>` : '<small>غير متصل بسيرفر. استخدم قسم الاتصال بالأسفل.</small>';
++    const t = s.task, sv = s.survival||{};
++    $('task').innerHTML = `<div class="row"><span>المهمة</span><b>${esc(t?t.label:'لا شيء')}</b></div>
++      <div class="row"><span>الملاحظة</span><b>${esc(t?.note||'—')}</b></div>
++      <div class="row"><span>الطابور</span><b>${(s.queue||[]).length}</b></div>
++      <div class="row"><span>🛡️ البقاء</span><b>${esc(sv.mode||'idle')}</b></div>
++      <div class="row"><span>🤖 لعب ذاتي</span><b>${s.autonomous?'نعم':'لا'}</b></div>
++      <div class="row"><span>🏊 قفزات/سباحة</span><b>${s.mobility?`${s.mobility.autoJumps} / ${s.mobility.swims}`:'-'}</b></div>`;
++    const d = s.lastDeath;
++    $('death').innerHTML = d ? `<div class="row"><span>السبب</span><b>${esc(d.cause)}</b></div><div class="row"><span>القاتل</span><b>${esc(d.killerAr||d.killer||'—')}</b></div><div class="row"><span>المكان</span><b>${d.pos?`${d.pos.x}, ${d.pos.y}, ${d.pos.z}`:'—'}</b></div><div class="row"><span>المصدر</span><small>${esc(d.source)}${d.raw?' — '+esc(d.raw):''}</small></div>` : '<small>لم يمت بعد 😎</small>';
++    $('inv').innerHTML = (s.inventory||[]).map(i=>`<span>${esc(i.name)} ×${i.count}</span>`).join('') || '<small>فارغة</small>';
++    const lg = await api('/api/logs?n=80&after=' + lastLog);
++    if (lg.logs?.length) {
++      const box = $('logs'); const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
++      for (const e of lg.logs) { lastLog = Math.max(lastLog, e.id); const d = document.createElement('div'); d.className = 'l-' + e.level; d.textContent = new Date(e.t).toLocaleTimeString() + ' ' + e.msg; box.appendChild(d); }
++      while (box.childNodes.length > 400) box.removeChild(box.firstChild);
++      if (stick) box.scrollTop = box.scrollHeight;
++    }
++  } catch(e) { if (e.message !== 'unauthorized') $('st').textContent = 'انقطع الاتصال بالواجهة'; }
++}
++tick(); setInterval(tick, 2000);
++</script>
++</body>
++</html>
+diff --git a/package.json b/package.json
+index 1e37cf8..838ff85 100644
+--- a/package.json
++++ b/package.json
+@@ -7,7 +7,7 @@
+     "start": "next start",
+     "lint": "eslint .",
+     "typecheck": "tsc --noEmit",
+-    "bot": "node bot/index.js",
++    "bot": "node bot/supervisor.js",
+     "dev:all": "next dev",
+     "setup:ai": "bash scripts/setup-ai.sh",
+     "test:bot": "node bot/test/smoke.js"
+diff --git a/scripts/tunnel.sh b/scripts/tunnel.sh
+old mode 100644
+new mode 100755
+index ca8e626..6bbee09
+--- a/scripts/tunnel.sh
++++ b/scripts/tunnel.sh
+@@ -1,58 +1,131 @@
+ #!/usr/bin/env bash
+-# يفتح رابطاً عاماً مباشراً للوحة التحكم (المنفذ 3000) عبر Cloudflare Quick Tunnel (مجاني، بدون حساب).
+-# إن فشل يجرّب localtunnel. يكتب الرابط في /tmp/public_url ويعرضه في سجل Actions وفي ملخص التشغيل.
++# يفتح رابطاً عاماً مباشراً للوحة تحكم البوت (المنفذ 3001) عبر نفق مجاني بدون حساب:
++#   1) Cloudflare Quick Tunnel  2) localhost.run (ssh)  3) localtunnel
++# الاستخدام:  bash scripts/tunnel.sh [PORT] [TOKEN]
++# - ينتظر حتى تعمل الواجهة محلياً، ثم يتحقق أن الرابط العام يستجيب فعلاً قبل نشره.
++# - يكتب الرابط في /tmp/public_url ويعرضه في سجل Actions وفي ملخص التشغيل (Job Summary).
++# - يبقى حارس خلفي يعيد فتح النفق ويعيد نشر الرابط الجديد إذا سقط.
+ set -u
+-PORT="${1:-3000}"
++PORT="${1:-3001}"
++TOKEN="${2:-}"
++SHOW_TOKEN="${SHOW_TOKEN_IN_URL:-false}"
+ OUT=/tmp/public_url
+ rm -f "$OUT"
+ 
++log() { echo "[tunnel] $*"; }
++
+ publish() {
+-  local url="$1"
++  local url="$1" full="$1"
+   echo "$url" > "$OUT"
++  if [ -n "$TOKEN" ] && [ "$SHOW_TOKEN" = "true" ]; then full="$url/?token=$TOKEN"; fi
+   echo ""
+   echo "=============================================================="
+-  echo "🌐 رابط لوحة التحكم المباشر:  $url"
++  echo "🌐 رابط لوحة التحكم المباشر:  $full"
++  [ -n "$TOKEN" ] && [ "$SHOW_TOKEN" != "true" ] && echo "🔐 أدخل رمز الدخول (سر BOT_PANEL_TOKEN) عند فتح الصفحة"
+   echo "=============================================================="
+-  echo "::notice title=رابط لوحة التحكم::$url"
++  echo "::notice title=رابط لوحة التحكم::$full"
+   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+     {
+       echo "## 🌐 رابط لوحة التحكم المباشر"
+       echo ""
+-      echo "$url"
++      echo "$full"
+       echo ""
+-      echo "> الرابط يعمل طوال مدة تشغيل البوت فقط، ويتغيّر في كل تشغيل."
++      echo "> الرابط يعمل طوال مدة تشغيل البوت فقط، ويتغيّر في كل تشغيل. إن سقط النفق أُعيد فتحه ونُشر رابط جديد هنا وفي السجل."
+     } >> "$GITHUB_STEP_SUMMARY"
+   fi
+ }
+ 
+-# --- المحاولة 1: cloudflared ---
+-if [ ! -x /tmp/cloudflared ]; then
+-  curl -fsSL -o /tmp/cloudflared \
+-    https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+-    && chmod +x /tmp/cloudflared
+-fi
+-if [ -x /tmp/cloudflared ]; then
+-  nohup /tmp/cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${PORT}" > /tmp/cloudflared.log 2>&1 &
++# ينتظر حتى تستجيب الواجهة المحلية
++for _ in $(seq 1 90); do
++  curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1 && break
++  sleep 1
++done
++
++# يتحقق أن الرابط العام يعمل فعلاً (النفق أحياناً يعطي رابطاً قبل أن يجهز)
++verify() {
++  local url="$1"
++  for _ in $(seq 1 25); do
++    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "$url/api/health" || true)
++    [ "$code" = "200" ] && return 0
++    sleep 2
++  done
++  return 1
++}
++
++try_cloudflared() {
++  if [ ! -x /tmp/cloudflared ]; then
++    curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /tmp/cloudflared || return 1
++  fi
++  pkill -f "/tmp/cloudflared tunnel" 2>/dev/null || true
++  : > /tmp/cloudflared.log
++  nohup /tmp/cloudflared tunnel --no-autoupdate --protocol http2 --url "http://127.0.0.1:${PORT}" > /tmp/cloudflared.log 2>&1 &
+   for _ in $(seq 1 45); do
+     url=$(grep -aoE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | head -1 || true)
+-    if [ -n "$url" ]; then publish "$url"; exit 0; fi
++    if [ -n "$url" ] && verify "$url"; then echo "$url"; return 0; fi
++    sleep 1
++  done
++  return 1
++}
++
++try_localhost_run() {
++  command -v ssh >/dev/null 2>&1 || return 1
++  pkill -f "localhost.run" 2>/dev/null || true
++  : > /tmp/lhr.log
++  nohup ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R "80:127.0.0.1:${PORT}" nokey@localhost.run > /tmp/lhr.log 2>&1 &
++  for _ in $(seq 1 40); do
++    url=$(grep -aoE 'https://[a-z0-9]+\.lhr\.life' /tmp/lhr.log | head -1 || true)
++    if [ -n "$url" ] && verify "$url"; then echo "$url"; return 0; fi
+     sleep 1
+   done
+-  echo "⚠️ cloudflared لم يعطِ رابطاً:"; tail -n 20 /tmp/cloudflared.log || true
++  return 1
++}
++
++try_localtunnel() {
++  pkill -f "localtunnel" 2>/dev/null || true
++  : > /tmp/localtunnel.log
++  nohup npx --yes localtunnel --port "$PORT" > /tmp/localtunnel.log 2>&1 &
++  for _ in $(seq 1 60); do
++    url=$(grep -aoE 'https://[a-z0-9-]+\.loca\.lt' /tmp/localtunnel.log | head -1 || true)
++    if [ -n "$url" ]; then
++      pip=$(curl -fsS https://ipv4.icanhazip.com 2>/dev/null || true)
++      [ -n "$pip" ] && log "ℹ️ إن طلبت loca.lt كلمة مرور فهي IP الجهاز: $pip"
++      echo "$url"; return 0
++    fi
++    sleep 1
++  done
++  return 1
++}
++
++open_tunnel() {
++  local url=""
++  for fn in try_cloudflared try_localhost_run try_localtunnel; do
++    log "↪️ محاولة: $fn"
++    url=$($fn 2>/dev/null | tail -1) || true
++    if [ -n "$url" ]; then CURRENT_FN="$fn"; echo "$url"; return 0; fi
++  done
++  return 1
++}
++
++CURRENT_FN=""
++URL=$(open_tunnel) || URL=""
++if [ -z "$URL" ]; then
++  echo "❌ تعذر إنشاء رابط عام. آخر السجلات:"; tail -n 15 /tmp/cloudflared.log /tmp/lhr.log /tmp/localtunnel.log 2>/dev/null || true
++  exit 0
+ fi
++publish "$URL"
+ 
+-# --- المحاولة 2: localtunnel ---
+-echo "↪️ تجربة localtunnel..."
+-nohup npx --yes localtunnel --port "$PORT" > /tmp/localtunnel.log 2>&1 &
+-for _ in $(seq 1 60); do
+-  url=$(grep -aoE 'https://[a-z0-9-]+\.loca\.lt' /tmp/localtunnel.log | head -1 || true)
+-  if [ -n "$url" ]; then
+-    publish "$url"
+-    pip=$(curl -fsS https://ipv4.icanhazip.com 2>/dev/null || true)
+-    [ -n "$pip" ] && echo "ℹ️ إن طلبت loca.lt كلمة مرور فهي IP الجهاز: $pip"
+-    exit 0
+-  fi
+-  sleep 1
+-done
+-echo "❌ تعذر إنشاء رابط عام. السجل:"; tail -n 20 /tmp/localtunnel.log || true
++# حارس: إن لم يعد الرابط يستجيب (سقط النفق) أعد فتحه وانشر الرابط الجديد
++(
++  fails=0
++  while sleep 30; do
++    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$URL/api/health" || true)
++    if [ "$code" = "200" ]; then fails=0; continue; fi
++    fails=$((fails+1))
++    [ "$fails" -lt 2 ] && continue
++    log "⚠️ النفق لا يستجيب — إعادة فتحه..."
++    NEW=$(open_tunnel) || NEW=""
++    if [ -n "$NEW" ]; then URL="$NEW"; publish "$URL"; fails=0; fi
++  done
++) &
++disown || true
+ exit 0
+diff --git a/src/instrumentation-node.ts b/src/instrumentation-node.ts
+index dd0055d..f0ce62a 100644
+--- a/src/instrumentation-node.ts
++++ b/src/instrumentation-node.ts
+@@ -1,28 +1,27 @@
+-// يُحمَّل فقط في بيئة Node.js: يشغّل عملية البوت مع خادم Next.js.
++// يُحمَّل فقط في بيئة Node.js: يشغّل عملية البوت مع خادم Next.js عبر «المشرف»
++// الذي يعيد تشغيل البوت تلقائياً عند الانهيار أو امتلاء الذاكرة.
+ import { spawn } from "node:child_process";
++import { existsSync } from "node:fs";
++import path from "node:path";
+ 
+ export function startBotProcess() {
+   const g = globalThis as unknown as { __mcBotStarted?: boolean };
+   if (g.__mcBotStarted) return;
+   g.__mcBotStarted = true;
+ 
+-  let stopping = false;
+-  let restarts = 0;
+-
+-  const launch = () => {
+-    const child = spawn(process.execPath, ["bot/index.js"], { stdio: "inherit", env: process.env });
+-    child.on("exit", (code) => {
+-      if (stopping || code === 0) return; // 0 = نسخة أخرى تعمل أو إيقاف مقصود
+-      restarts += 1;
+-      const delay = Math.min(30000, 2000 * restarts);
+-      console.error(`[bot] exited with code ${code}; restarting in ${delay}ms`);
+-      setTimeout(launch, delay);
+-    });
+-    process.on("exit", () => {
+-      stopping = true;
+-      child.kill();
+-    });
+-  };
++  // لا نشغّل البوت إن لم تكن اعتمادياته (mineflayer...) مثبتة في هذه البيئة
++  if (!existsSync(path.join(process.cwd(), "node_modules", "mineflayer"))) {
++    console.warn("[bot] mineflayer غير مثبّت هنا — تخطي تشغيل البوت (npm install ثم npm run bot).");
++    return;
++  }
+ 
+-  launch();
++  let stopping = false;
++  const child = spawn(process.execPath, ["bot/supervisor.js"], { stdio: "inherit", env: process.env });
++  child.on("exit", (code) => {
++    if (!stopping) console.error(`[bot] supervisor exited with code ${code}`);
++  });
++  process.on("exit", () => {
++    stopping = true;
++    child.kill();
++  });
+ }

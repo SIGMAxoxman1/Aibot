@@ -63,7 +63,13 @@ function enumerateOptions(ctx, item) {
   const kb = ctx.kb;
   const inv = ctx.inv();
   const opts = [];
+  const path = ctx._path || [];
   for (const r of kb.recipesFor(item)) {
+    const ingNames = Object.keys(r.ingredients);
+    // ✂️ منع الحلقات: لا نستعمل وصفة مكوّناتها هي نفس العنصر أو شيء نمرّ به حالياً في سلسلة المتطلبات
+    if (ingNames.some((ing) => ing === item || path.includes(ing))) continue;
+    // ✂️ وصفات «فك الضغط» (كتلة نحاس → 9 سبائك) تسبب دوراناً لا نهاية له؛ نحصل على الخام ونصهره بدلاً من ذلك
+    if (ingNames.length === 1 && /_block$/.test(ingNames[0]) && r.yields >= 4 && !/^(hay_block)$/.test(ingNames[0])) continue;
     let c = 1 + (r.table ? 0.5 : 0);
     let feasible = true;
     for (const [ing, k] of Object.entries(r.ingredients)) {
@@ -143,8 +149,12 @@ async function acquire(ctx, { item, count = 1 }) {
   const kb = ctx.kb;
   if (!item || !kb.item(item)) throw new SkillError('E_UNKNOWN_ITEM', `عنصر غير معروف: ${item}`);
   ctx._depth = (ctx._depth || 0) + 1;
+  ctx._path = ctx._path || [];
+  const cyc = ctx._path.includes(item);
+  ctx._path.push(item);
   try {
-    if (ctx._depth > 16) throw new SkillError('E_CYCLE', 'تسلسل متطلبات أعمق من اللازم');
+    if (cyc) throw new SkillError('E_CYCLE', `حلقة متطلبات: ${ctx._path.join(' ← ')}`);
+    if (ctx._depth > 12) throw new SkillError('E_CYCLE', 'تسلسل متطلبات أعمق من اللازم');
     await ctx.check();
     if (countOf(ctx, item) >= count) return countOf(ctx, item);
 
@@ -172,11 +182,13 @@ async function acquire(ctx, { item, count = 1 }) {
         ctx.mem.addLesson('acquire', `${item} via ${opt.type} failed: ${e.code || e.message}`);
         // أخطاء لا ينفع معها تغيير الطريقة
         if (['E_INV_FULL', 'E_STUCK'].includes(e.code)) throw e;
+        if (e.code === 'E_CYCLE' && ctx._depth > 1) throw e; // حلقة في العمق: ارجع فوراً بدل تجربة بدائل لا فائدة منها
       }
     }
     throw lastErr || new SkillError('E_UNOBTAINABLE', `تعذر الحصول على ${item}`);
   } finally {
     ctx._depth--;
+    ctx._path.pop();
   }
 }
 

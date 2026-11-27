@@ -153,7 +153,13 @@ class Ctx {
     let bd = maxDist;
     for (const e of Object.values(this.bot.entities)) {
       if (e === this.bot.entity || !e.position) continue;
-      if (!pred(e)) continue;
+      let okPred = false;
+      try {
+        okPred = pred(e);
+      } catch {
+        okPred = false;
+      }
+      if (!okPred) continue;
       const d = this.bot.entity.position.distanceTo(e.position);
       if (d < bd) {
         bd = d;
@@ -181,7 +187,7 @@ class Ctx {
       await this.check();
       if (++attempts > 10) throw new SkillError('E_NO_PATH', 'تعذر الوصول بعد عدة محاولات');
       if (Date.now() - started > timeout * 1.5) throw new SkillError('E_TIMEOUT', 'انتهى وقت الانتقال');
-      this.stuckLevel = 0;
+      // ملاحظة: لا نصفّر stuckLevel هنا — كان هذا يمنع تصاعد حلول التحرر (القفز ← الحفر ← بناء عمود) فيبقى البوت عالقاً
       let timer;
       try {
         await Promise.race([
@@ -223,8 +229,8 @@ class Ctx {
             await this.brain.monitor.unstuck(this, 2);
             continue;
           case 'Stuck':
+            if (this.stuckLevel >= 6) throw new SkillError('E_STUCK', 'عالق ولا أستطيع التحرر');
             await this.brain.monitor.unstuck(this, this.stuckLevel);
-            if (this.stuckLevel >= 5) throw new SkillError('E_STUCK', 'عالق ولا أستطيع التحرر');
             continue;
           case 'AbortError':
             throw e;
