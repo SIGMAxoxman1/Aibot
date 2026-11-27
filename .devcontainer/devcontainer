@@ -1,1 +1,16 @@
-
+{
+  "name": "Minecraft AI Bot",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "onCreateCommand": "sudo apt-get update && sudo apt-get install -y zstd curl",
+  "postCreateCommand": "npm install && bash scripts/setup-ai.sh",
+  "postStartCommand": "bash scripts/setup-ai.sh >/tmp/setup-ai.log 2>&1 &",
+  "forwardPorts": [3000, 3001],
+  "portsAttributes": {
+    "3000": { "label": "لوحة التحكم", "onAutoForward": "openBrowser" },
+    "3001": { "label": "Bot API" }
+  },
+  "remoteEnv": {
+    "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/app_db"
+  }
+}
