@@ -1,41 +1,67 @@
 # تشغيل البوت على GitHub Actions (حتى ~6 ساعات للتشغيل الواحد) مع الذكاء الاصطناعي المحلي.
 # Actions ← Run bot ← أدخل عنوان السيرفر. الذاكرة تُحفظ بين التشغيلات عبر cache.
 name: Run bot
+
 on:
   workflow_dispatch:
     inputs:
-      host: { description: "عنوان السيرفر (IP أو دومين)", required: true }
-      port: { description: "المنفذ", default: "25565" }
-      username: { description: "اسم البوت", default: "AIPlayer" }
-      version: { description: "إصدار ماين كرافت (فارغ = تلقائي)", default: "" }
-      minutes: { description: "مدة التشغيل بالدقائق", default: "340" }
-      autonomous: { description: "اللعب الذاتي", default: "true" }
-      owners: { description: "أسماء المالكين مفصولة بفاصلة", default: "" }
-      model: { description: "نموذج Ollama", default: "qwen2.5:3b" }
+      host:
+        description: "عنوان السيرفر (IP أو دومين)"
+        required: true
+      port:
+        description: "المنفذ"
+        default: "25565"
+      username:
+        description: "اسم البوت"
+        default: "AIPlayer"
+      version:
+        description: "إصدار ماين كرافت (فارغ = تلقائي)"
+        default: ""
+      minutes:
+        description: "مدة التشغيل بالدقائق"
+        default: "340"
+      autonomous:
+        description: "اللعب الذاتي"
+        default: "true"
+      owners:
+        description: "أسماء المالكين مفصولة بفاصلة"
+        default: ""
+      model:
+        description: "نموذج Ollama"
+        default: "qwen2.5:3b"
+
 jobs:
   bot:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
       OLLAMA_MODEL: ${{ inputs.model }}
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
+        with:
+          node-version: 22
+
+      - run: npm install
+
       - name: Restore bot memory
         uses: actions/cache@v4
         with:
           path: data
           key: bot-data-${{ github.run_id }}
           restore-keys: bot-data-
+
       - name: Restore Ollama models
         uses: actions/cache@v4
         with:
           path: ~/.ollama
           key: ollama-${{ inputs.model }}
+
       - name: Install Ollama and pull model
         run: bash scripts/setup-ai.sh
+
       - name: Run bot
         env:
           MC_HOST: ${{ inputs.host }}
@@ -44,6 +70,16 @@ jobs:
           MC_VERSION: ${{ inputs.version }}
           MC_AUTOCONNECT: "true"
           BOT_AUTONOMOUS: ${{ inputs.autonomous }}
+          BOT_OWNERS: ${{ inputs.owners }}
+        run: timeout ${{ inputs.minutes }}m node bot/index.js || true
+
+      - name: Upload memory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-memory
+          path: data/
+          if-no-files-found: ignore
           BOT_OWNERS: ${{ inputs.owners }}
         run: timeout ${{ inputs.minutes }}m node bot/index.js || true
       - name: Upload memory
